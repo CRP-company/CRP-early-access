@@ -25,6 +25,8 @@ import { normalizeToILS, getDefaultExchangeRate, inspectCurrencySafety } from ".
 export const DEFAULT_SHOPIFY_SCOPES = "read_orders";
 export const DEFAULT_CALLBACK_URL =
   "https://crp-tester-email.atronamir5.workers.dev/financial/shopify/callback";
+export const TRANSACTIONS_COLLECTION = "financials/transactions/items";
+export const LEGACY_TRANSACTIONS_COLLECTION = "financials/transactions";
 
 /**
  * Build the Shopify OAuth Authorization URL.
@@ -897,15 +899,23 @@ export async function syncShopifyOrders({
 
     for (const tx of transactions) {
       let existing = null;
+      let targetCollection = TRANSACTIONS_COLLECTION;
       try {
-        existing = await store.getDocument("financials/transactions", tx.id);
+        existing = await store.getDocument(TRANSACTIONS_COLLECTION, tx.id).catch(() => null);
+        if (!existing) {
+          const legacy = await store.getDocument(LEGACY_TRANSACTIONS_COLLECTION, tx.id).catch(() => null);
+          if (legacy) {
+            existing = legacy;
+            targetCollection = LEGACY_TRANSACTIONS_COLLECTION;
+          }
+        }
       } catch {
         // proceed
       }
 
       if (!existing) {
         try {
-          await store.createDocument("financials/transactions", tx.id, tx);
+          await store.createDocument(TRANSACTIONS_COLLECTION, tx.id, tx);
         } catch {
           // ignore
         }
@@ -944,27 +954,30 @@ export async function syncShopifyOrders({
             ? Math.max(0, Math.round((grossILS - reconciledTotalRefundedILS + Number.EPSILON) * 100) / 100)
             : null);
 
+        const orderPatch = {
+          status: reconciledStatus,
+          amount: gross,
+          amountILS: preserveManualRate ? existing.amountILS : (tx.amountILS ?? existing.amountILS),
+          exchangeRate: preserveManualRate ? existing.exchangeRate : (tx.exchangeRate ?? existing.exchangeRate),
+          rateSource: preserveManualRate ? existing.rateSource : tx.rateSource,
+          rateConfirmed: preserveManualRate ? existing.rateConfirmed : tx.rateConfirmed,
+          totalRefunded: reconciledTotalRefunded,
+          totalRefundedILS: reconciledTotalRefundedILS,
+          netAmount: reconciledNetAmount,
+          netAmountILS: reconciledNetAmountILS,
+          shopifyUpdatedAt: tx.shopifyUpdatedAt || existing.shopifyUpdatedAt,
+          notes: tx.notes || existing.notes,
+          updatedAt: new Date().toISOString(),
+        };
+
         try {
-          await store.updateDocument("financials/transactions", tx.id, {
-            status: reconciledStatus,
-            amount: gross,
-            amountILS: preserveManualRate ? existing.amountILS : (tx.amountILS ?? existing.amountILS),
-            exchangeRate: preserveManualRate ? existing.exchangeRate : (tx.exchangeRate ?? existing.exchangeRate),
-            rateSource: preserveManualRate ? existing.rateSource : tx.rateSource,
-            rateConfirmed: preserveManualRate ? existing.rateConfirmed : tx.rateConfirmed,
-            totalRefunded: reconciledTotalRefunded,
-            totalRefundedILS: reconciledTotalRefundedILS,
-            netAmount: reconciledNetAmount,
-            netAmountILS: reconciledNetAmountILS,
-            shopifyUpdatedAt: tx.shopifyUpdatedAt || existing.shopifyUpdatedAt,
-            updatedAt: new Date().toISOString(),
-          });
+          await store.updateDocument(targetCollection, tx.id, orderPatch);
         } catch {
-          // ignore
+          await store.updateDocument(TRANSACTIONS_COLLECTION, tx.id, orderPatch).catch(() => null);
         }
       }
-      syncedCount += 1;
     }
+    syncedCount += 1;
   }
 
   // Update integration document

@@ -38,6 +38,62 @@ import {
 import { syncGooglePlayReports } from "./google-play.js";
 
 export const RECURRING_COLLECTION = "financials/recurring/items";
+export const TRANSACTIONS_COLLECTION = "financials/transactions/items";
+export const LEGACY_TRANSACTIONS_COLLECTION = "financials/transactions";
+
+/**
+ * Retrieve all transactions, querying canonical `financials/transactions/items` first,
+ * while preserving compatibility with any legacy records in `financials/transactions`.
+ *
+ * @param {object} store Firestore client
+ * @returns {Promise<Array<object>>} List of transactions
+ */
+export async function listTransactions(store) {
+  if (!store || typeof store.listCollection !== "function") return [];
+
+  // 1. Primary canonical subcollection: financials/transactions/items (4-segment doc path)
+  const canonical = (await store.listCollection(TRANSACTIONS_COLLECTION).catch(() => [])) || [];
+
+  // 2. Compatibility check: load any records in legacy collection
+  const legacy = (await store.listCollection(LEGACY_TRANSACTIONS_COLLECTION).catch(() => [])) || [];
+
+  if (legacy.length === 0) return canonical;
+
+  // Deduplicate by ID, preferring canonical records
+  const seen = new Set();
+  const merged = [];
+  for (const item of canonical) {
+    if (item && item.id && !seen.has(item.id)) {
+      seen.add(item.id);
+      merged.push(item);
+    }
+  }
+  for (const item of legacy) {
+    if (item && item.id && !seen.has(item.id)) {
+      seen.add(item.id);
+      merged.push(item);
+    }
+  }
+  return merged;
+}
+
+/**
+ * Fetch a single transaction by ID, checking canonical subcollection first then legacy.
+ *
+ * @param {object} store Firestore client
+ * @param {string} id Transaction document ID
+ * @returns {Promise<{doc: object, targetCollection: string}|null>}
+ */
+export async function getTransaction(store, id) {
+  if (!store || !id) return null;
+  const canonicalDoc = await store.getDocument(TRANSACTIONS_COLLECTION, id).catch(() => null);
+  if (canonicalDoc) return { doc: canonicalDoc, targetCollection: TRANSACTIONS_COLLECTION };
+
+  const legacyDoc = await store.getDocument(LEGACY_TRANSACTIONS_COLLECTION, id).catch(() => null);
+  if (legacyDoc) return { doc: legacyDoc, targetCollection: LEGACY_TRANSACTIONS_COLLECTION };
+
+  return null;
+}
 
 /**
  * Retrieve all recurring definitions, querying the canonical 4-segment subcollection
@@ -135,7 +191,7 @@ export async function handleFinancial(request, url, env, jsonResponse, origin) {
       const period = url.searchParams.get("period") || "current_month";
 
       // Fetch transactions & recurring
-      const rawTransactions = await store.listCollection("financials/transactions");
+      const rawTransactions = await listTransactions(store);
       const rawRecurring = await listRecurringDefinitions(store);
       let rawInstallations = await store.listCollection("analytics/installations/history");
       if (!rawInstallations || rawInstallations.length === 0) {
@@ -228,7 +284,7 @@ export async function handleFinancial(request, url, env, jsonResponse, origin) {
     // ------------------------------------------------------------------ TRANSACTIONS LIST & CREATE
     if (path === "/financial/transactions") {
       if (method === "GET") {
-        const transactions = await store.listCollection("financials/transactions");
+        const transactions = await listTransactions(store);
         // Sort newest first
         transactions.sort((a, b) =>
           String(b.transactionDate || "").localeCompare(String(a.transactionDate || "")),
@@ -253,7 +309,7 @@ export async function handleFinancial(request, url, env, jsonResponse, origin) {
           createdBy: caller.email,
         };
 
-        await store.createDocument("financials/transactions", id, doc);
+        await store.createDocument(TRANSACTIONS_COLLECTION, id, doc);
         return jsonResponse(201, { ok: true, transaction: doc }, origin);
       }
     }
@@ -264,8 +320,9 @@ export async function handleFinancial(request, url, env, jsonResponse, origin) {
       const id = String(body.id || "").trim();
       if (!id) return jsonResponse(400, { ok: false, error: "Missing transaction id." }, origin);
 
-      const existing = await store.getDocument("financials/transactions", id);
-      if (!existing) return jsonResponse(404, { ok: false, error: "Transaction not found." }, origin);
+      const found = await getTransaction(store, id);
+      if (!found) return jsonResponse(404, { ok: false, error: "Transaction not found." }, origin);
+      const { doc: existing, targetCollection } = found;
 
       const patch = {
         updatedAt: new Date().toISOString(),
@@ -340,7 +397,15 @@ export async function handleFinancial(request, url, env, jsonResponse, origin) {
         }
       }
 
-      await store.updateDocument("financials/transactions", id, patch);
+      try {
+        await store.updateDocument(targetCollection, id, patch);
+      } catch {
+        try {
+          await store.updateDocument(TRANSACTIONS_COLLECTION, id, patch);
+        } catch {
+          await store.upsertDocument(TRANSACTIONS_COLLECTION, id, { ...existing, ...patch });
+        }
+      }
       return jsonResponse(200, { ok: true, id, patch }, origin);
     }
 
@@ -350,20 +415,35 @@ export async function handleFinancial(request, url, env, jsonResponse, origin) {
       const id = String(body.id || "").trim();
       if (!id) return jsonResponse(400, { ok: false, error: "Missing transaction id." }, origin);
 
-      const existing = await store.getDocument("financials/transactions", id);
-      if (!existing) return jsonResponse(404, { ok: false, error: "Transaction not found." }, origin);
+      const found = await getTransaction(store, id);
+      if (!found) return jsonResponse(404, { ok: false, error: "Transaction not found." }, origin);
+      const { doc: existing, targetCollection } = found;
 
       if (body.hardDelete === true) {
-        await store.deleteDocument("financials/transactions", id);
+        try {
+          await store.deleteDocument(targetCollection, id);
+        } catch {
+          await store.deleteDocument(TRANSACTIONS_COLLECTION, id).catch(() => null);
+        }
         return jsonResponse(200, { ok: true, id, deleted: true }, origin);
       }
 
-      await store.updateDocument("financials/transactions", id, {
+      const voidPatch = {
         status: "cancelled",
         updatedAt: new Date().toISOString(),
         voidedBy: caller.email,
         voidedReason: String(body.reason || "Voided by admin").slice(0, 250),
-      });
+      };
+
+      try {
+        await store.updateDocument(targetCollection, id, voidPatch);
+      } catch {
+        try {
+          await store.updateDocument(TRANSACTIONS_COLLECTION, id, voidPatch);
+        } catch {
+          await store.upsertDocument(TRANSACTIONS_COLLECTION, id, { ...existing, ...voidPatch });
+        }
+      }
 
       return jsonResponse(200, { ok: true, id, voided: true }, origin);
     }
@@ -534,7 +614,7 @@ export async function handleFinancial(request, url, env, jsonResponse, origin) {
     // ------------------------------------------------------------------ GENERATE RECURRING OCCURRENCES
     if (path === "/financial/recurring/generate" && method === "POST") {
       const recurringList = await listRecurringDefinitions(store);
-      const existingTransactions = await store.listCollection("financials/transactions");
+      const existingTransactions = await listTransactions(store);
 
       const horizon = new Date();
       // Allow optional horizon override
@@ -542,7 +622,7 @@ export async function handleFinancial(request, url, env, jsonResponse, origin) {
 
       for (const tx of generated) {
         try {
-          await store.createDocument("financials/transactions", tx.id, tx);
+          await store.createDocument(TRANSACTIONS_COLLECTION, tx.id, tx);
         } catch {
           // Idempotency: skip if already exists
         }
@@ -819,15 +899,20 @@ async function handleShopifyWebhook(request, env, jsonResponse, origin) {
 
   for (const tx of transactions) {
     let existing = null;
+    let targetCollection = TRANSACTIONS_COLLECTION;
     try {
-      existing = await store.getDocument("financials/transactions", tx.id);
+      const found = await getTransaction(store, tx.id);
+      if (found) {
+        existing = found.doc;
+        targetCollection = found.targetCollection;
+      }
     } catch {
       // proceed
     }
 
     if (!existing) {
       try {
-        await store.createDocument("financials/transactions", tx.id, tx);
+        await store.createDocument(TRANSACTIONS_COLLECTION, tx.id, tx);
       } catch {
         // ignore
       }
@@ -845,18 +930,19 @@ async function handleShopifyWebhook(request, env, jsonResponse, origin) {
 
     if (tx.isRefund) {
       // For refund records, preserve existing confirmed rates/amounts
+      const refundPatch = {
+        amount: tx.amount,
+        amountILS: existing.rateConfirmed && existing.amountILS != null ? existing.amountILS : tx.amountILS,
+        exchangeRate: existing.rateConfirmed && existing.exchangeRate != null ? existing.exchangeRate : tx.exchangeRate,
+        rateSource: existing.rateConfirmed ? existing.rateSource : tx.rateSource,
+        rateConfirmed: existing.rateConfirmed || tx.rateConfirmed,
+        shopifyUpdatedAt: tx.shopifyUpdatedAt || existing.shopifyUpdatedAt,
+        updatedAt: new Date().toISOString(),
+      };
       try {
-        await store.updateDocument("financials/transactions", tx.id, {
-          amount: tx.amount,
-          amountILS: existing.rateConfirmed && existing.amountILS != null ? existing.amountILS : tx.amountILS,
-          exchangeRate: existing.rateConfirmed && existing.exchangeRate != null ? existing.exchangeRate : tx.exchangeRate,
-          rateSource: existing.rateConfirmed ? existing.rateSource : tx.rateSource,
-          rateConfirmed: existing.rateConfirmed || tx.rateConfirmed,
-          shopifyUpdatedAt: tx.shopifyUpdatedAt || existing.shopifyUpdatedAt,
-          updatedAt: new Date().toISOString(),
-        });
+        await store.updateDocument(targetCollection, tx.id, refundPatch);
       } catch {
-        // ignore
+        await store.updateDocument(TRANSACTIONS_COLLECTION, tx.id, refundPatch).catch(() => null);
       }
     } else {
       // Parent Order Transaction:
@@ -891,24 +977,25 @@ async function handleShopifyWebhook(request, env, jsonResponse, origin) {
       // Preserve manually confirmed exchange rate if manual override was done and incoming has no verified settlement
       const preserveManualRate = existing.rateSource === "explicit" && existing.rateConfirmed && tx.rateSource !== "settlement";
 
+      const orderPatch = {
+        status: reconciledStatus,
+        amount: gross,
+        amountILS: preserveManualRate ? existing.amountILS : (tx.amountILS ?? existing.amountILS),
+        exchangeRate: preserveManualRate ? existing.exchangeRate : (tx.exchangeRate ?? existing.exchangeRate),
+        rateSource: preserveManualRate ? existing.rateSource : tx.rateSource,
+        rateConfirmed: preserveManualRate ? existing.rateConfirmed : tx.rateConfirmed,
+        totalRefunded: reconciledTotalRefunded,
+        totalRefundedILS: reconciledTotalRefundedILS,
+        netAmount: reconciledNetAmount,
+        netAmountILS: reconciledNetAmountILS,
+        shopifyUpdatedAt: tx.shopifyUpdatedAt || existing.shopifyUpdatedAt,
+        notes: tx.notes || existing.notes,
+        updatedAt: new Date().toISOString(),
+      };
       try {
-        await store.updateDocument("financials/transactions", tx.id, {
-          status: reconciledStatus,
-          amount: gross,
-          amountILS: preserveManualRate ? existing.amountILS : (tx.amountILS ?? existing.amountILS),
-          exchangeRate: preserveManualRate ? existing.exchangeRate : (tx.exchangeRate ?? existing.exchangeRate),
-          rateSource: preserveManualRate ? existing.rateSource : tx.rateSource,
-          rateConfirmed: preserveManualRate ? existing.rateConfirmed : tx.rateConfirmed,
-          totalRefunded: reconciledTotalRefunded,
-          totalRefundedILS: reconciledTotalRefundedILS,
-          netAmount: reconciledNetAmount,
-          netAmountILS: reconciledNetAmountILS,
-          shopifyUpdatedAt: tx.shopifyUpdatedAt || existing.shopifyUpdatedAt,
-          notes: tx.notes || existing.notes,
-          updatedAt: new Date().toISOString(),
-        });
+        await store.updateDocument(targetCollection, tx.id, orderPatch);
       } catch {
-        // ignore
+        await store.updateDocument(TRANSACTIONS_COLLECTION, tx.id, orderPatch).catch(() => null);
       }
     }
   }

@@ -346,6 +346,153 @@ describe("Financial API Routes & Security", () => {
     expect(body.transaction.amount).toBe(450);
     expect(body.transaction.amountILS).toBe(450);
     expect(body.transaction.category).toBe("Hardware");
+
+    // Verify stored in canonical 4-segment path: financials/transactions/items/{id}
+    const stored = store.get(`financials/transactions/items/${body.transaction.id}`);
+    expect(stored).toBeDefined();
+    expect(stored.amount).toBe(450);
+    expect(stored.category).toBe("Hardware");
+  });
+
+  it("GET /financial/transactions merges transactions from canonical and legacy paths without duplicates", async () => {
+    const freshTime = Math.floor(Date.now() / 1000);
+    const token = await mintToken({
+      email: "owner@crp.com",
+      role: "owner",
+      admin: true,
+      auth_time: freshTime,
+    });
+
+    // Seed canonical path
+    store.set("financials/transactions/items/tx_canon_1", {
+      id: "tx_canon_1",
+      type: "revenue",
+      amount: 200,
+      currency: "ILS",
+      amountILS: 200,
+      category: "Software",
+      status: "paid",
+      date: "2026-11-20",
+    });
+
+    // Seed legacy path with unique record
+    store.set("financials/transactions/tx_legacy_2", {
+      id: "tx_legacy_2",
+      type: "expense",
+      amount: 50,
+      currency: "ILS",
+      amountILS: 50,
+      category: "Server",
+      status: "paid",
+      date: "2026-11-21",
+    });
+
+    // Seed legacy path with duplicate id (canonical should take precedence)
+    store.set("financials/transactions/tx_canon_1", {
+      id: "tx_canon_1",
+      type: "revenue",
+      amount: 999,
+      category: "Old",
+    });
+
+    const req = new Request("https://worker.local/financial/transactions", {
+      method: "GET",
+      headers: { Origin: ORIGIN, Authorization: `Bearer ${token}` },
+    });
+
+    const res = await worker.fetch(req, env);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.ok).toBe(true);
+    expect(body.transactions).toBeDefined();
+
+    const ids = body.transactions.map((t) => t.id);
+    expect(ids).toContain("tx_canon_1");
+    expect(ids).toContain("tx_legacy_2");
+
+    // Precedence: canonical tx_canon_1 should be 200, not 999
+    const canonTx = body.transactions.find((t) => t.id === "tx_canon_1");
+    expect(canonTx.amount).toBe(200);
+  });
+
+  it("POST /financial/transaction-update and void operate correctly on canonical transactions", async () => {
+    const freshTime = Math.floor(Date.now() / 1000);
+    const token = await mintToken({
+      email: "owner@crp.com",
+      role: "owner",
+      admin: true,
+      auth_time: freshTime,
+    });
+
+    // Seed canonical transaction
+    store.set("financials/transactions/items/tx_to_update", {
+      id: "tx_to_update",
+      type: "revenue",
+      amount: 300,
+      currency: "ILS",
+      amountILS: 300,
+      status: "pending",
+      description: "Pending Order",
+    });
+
+    // Update
+    const updateReq = new Request("https://worker.local/financial/transaction-update", {
+      method: "POST",
+      headers: {
+        Origin: ORIGIN,
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        id: "tx_to_update",
+        status: "paid",
+        description: "Paid Order",
+      }),
+    });
+
+    const updateRes = await worker.fetch(updateReq, env);
+    expect(updateRes.status).toBe(200);
+    const updated = store.get("financials/transactions/items/tx_to_update");
+    expect(updated.status).toBe("paid");
+    expect(updated.description).toBe("Paid Order");
+
+    // Void (status -> cancelled)
+    const voidReq = new Request("https://worker.local/financial/transaction-void", {
+      method: "POST",
+      headers: {
+        Origin: ORIGIN,
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        id: "tx_to_update",
+        reason: "Customer requested cancellation",
+      }),
+    });
+
+    const voidRes = await worker.fetch(voidReq, env);
+    expect(voidRes.status).toBe(200);
+    const voided = store.get("financials/transactions/items/tx_to_update");
+    expect(voided.status).toBe("cancelled");
+    expect(voided.voidedReason).toBe("Customer requested cancellation");
+
+    // Hard delete
+    const deleteReq = new Request("https://worker.local/financial/transaction-void", {
+      method: "POST",
+      headers: {
+        Origin: ORIGIN,
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        id: "tx_to_update",
+        hardDelete: true,
+      }),
+    });
+
+    const deleteRes = await worker.fetch(deleteReq, env);
+    expect(deleteRes.status).toBe(200);
+    expect(store.has("financials/transactions/items/tx_to_update")).toBe(false);
   });
 
   it("creates and generates occurrences for recurring definitions", async () => {
@@ -1163,7 +1310,7 @@ describe("Financial API Routes & Security", () => {
       expect(body.syncedOrders).toBe(1);
 
       // Verify synced order was stored in transactions
-      const tx = store.get("financials/transactions/shopify_order_9901");
+      const tx = store.get("financials/transactions/items/shopify_order_9901") || store.get("financials/transactions/shopify_order_9901");
       expect(tx).toBeDefined();
       expect(tx.amount).toBe(350);
       expect(tx.status).toBe("paid");

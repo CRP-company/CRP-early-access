@@ -138,6 +138,32 @@ describe("createDocument is unchanged", () => {
     );
     expect(url.searchParams.get("currentDocument.exists")).toBe("false");
   });
+
+  it("creates transaction financial records with exact 4-segment resource path under financials/transactions/items", async () => {
+    calls = [];
+    stub();
+    const store = createFirestore(SECRET, "crp-cuby-display");
+    const txId = "tx_1795880565895_4o5cp";
+
+    const resourcePath = store.docPath("financials/transactions/items", txId);
+    expect(resourcePath).toBe(
+      `projects/crp-cuby-display/databases/(default)/documents/financials/transactions/items/${txId}`,
+    );
+
+    await store.createDocument("financials/transactions/items", txId, {
+      type: "revenue",
+      amount: 450,
+      status: "paid",
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0].init.method).toBe("PATCH");
+    const url = new URL(calls[0].url);
+    expect(url.pathname).toBe(
+      `/v1/projects/crp-cuby-display/databases/(default)/documents/financials/transactions/items/${txId}`,
+    );
+    expect(url.searchParams.get("currentDocument.exists")).toBe("false");
+  });
 });
 
 describe("upsertDocument", () => {
