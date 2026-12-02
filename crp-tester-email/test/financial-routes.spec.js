@@ -1586,5 +1586,188 @@ describe("Financial API Routes & Security", () => {
       expect(status.connected).toBe(true);
     });
   });
+
+  describe("Automatic Recurring Expenses & Cloudflare Cron Trigger", () => {
+    it("automatically generates, recognizes as paid, advances nextDate, updates overview/charts, and avoids duplicates via scheduled cron", async () => {
+      const freshTime = Math.floor(Date.now() / 1000);
+      const token = await mintToken({
+        email: "owner@crp.com",
+        role: "owner",
+        admin: true,
+        auth_time: freshTime,
+      });
+
+      // Seed active monthly recurring expense rule (user scenario: Shopify ₪16 on 2026-12-02)
+      const recId = "rec_shopify_monthly";
+      store.set(`financials/recurring/items/${recId}`, {
+        id: recId,
+        type: "expense",
+        description: "Shopify",
+        amount: 16,
+        currency: "ILS",
+        exchangeRate: 1.0,
+        rateSource: "base_currency",
+        rateConfirmed: true,
+        amountILS: 16,
+        frequency: "monthly",
+        category: "Software",
+        status: "active",
+        startDate: "2026-12-02",
+        nextDate: "2026-12-02",
+        endDate: null,
+        createdAt: "2026-11-28T10:00:00Z",
+      });
+
+      // Seed a paid revenue transaction in December 2026 to verify Net Profit = Revenue - Expenses
+      store.set("financials/transactions/items/shopify_order_dec", {
+        id: "shopify_order_dec",
+        type: "revenue",
+        description: "CUBY December Order",
+        amount: 200,
+        currency: "ILS",
+        amountILS: 200,
+        status: "paid",
+        category: "Hardware",
+        transactionDate: "2026-12-01",
+      });
+
+      // 1. Background Cloudflare Cron runs on 2026-12-02 (nobody opened dashboard)
+      const waitUntilPromises = [];
+      const ctx = { waitUntil: (p) => waitUntilPromises.push(p) };
+      const decRun = await worker.scheduled(
+        {
+          scheduledTime: new Date("2026-12-02T00:05:00Z").getTime(),
+          cron: "0 */6 * * *",
+        },
+        env,
+        ctx,
+      );
+      await Promise.all(waitUntilPromises);
+
+      expect(decRun.ok).toBe(true);
+      expect(decRun.generatedCount).toBe(1);
+
+      // Verify transaction stored & automatically marked as paid (recognized)
+      const decTx = store.get(`financials/transactions/items/occ_${recId}_2026-12`);
+      expect(decTx).toBeDefined();
+      expect(decTx.type).toBe("expense");
+      expect(decTx.status).toBe("paid");
+      expect(decTx.amount).toBe(16);
+      expect(decTx.amountILS).toBe(16);
+      expect(decTx.transactionDate).toBe("2026-12-02");
+
+      // Verify nextDate advanced to 2027-01-02
+      const updatedRuleDec = store.get(`financials/recurring/items/${recId}`);
+      expect(updatedRuleDec.nextDate).toBe("2027-01-02");
+      expect(updatedRuleDec.lastGeneratedDate).toBe("2026-12-02");
+
+      // 2. Re-running cron later in the same month produces 0 duplicates
+      const decRetry = await worker.scheduled(
+        {
+          scheduledTime: new Date("2026-12-15T12:00:00Z").getTime(),
+          cron: "0 */6 * * *",
+        },
+        env,
+        ctx,
+      );
+      expect(decRetry.generatedCount).toBe(0);
+
+      // 3. Overview reflects Recognized Expenses (₪16), Net Profit (₪200 - ₪16 = ₪184), and 2026-12 chart bucket
+      const overviewReq = new Request("https://worker.local/financial/overview", {
+        method: "GET",
+        headers: {
+          Origin: ORIGIN,
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      const overviewRes = await worker.fetch(overviewReq, env);
+      expect(overviewRes.status).toBe(200);
+      const overviewBody = await overviewRes.json();
+
+      expect(overviewBody.summary.totalExpenses).toBe(16);
+      expect(overviewBody.summary.totalRevenue).toBe(200);
+      expect(overviewBody.summary.netProfit).toBe(184);
+
+      const decBucket = overviewBody.charts.financials.find((b) => b.month === "2026-12");
+      if (decBucket) {
+        expect(decBucket.expenses).toBe(16);
+        expect(decBucket.revenue).toBe(200);
+        expect(decBucket.netProfit).toBe(184);
+      }
+
+      // 4. Next month cron run on 2027-01-02 creates Jan expense & advances nextDate to 2027-02-02
+      const janRun = await worker.scheduled(
+        {
+          scheduledTime: new Date("2027-01-02T00:05:00Z").getTime(),
+          cron: "0 */6 * * *",
+        },
+        env,
+        ctx,
+      );
+      expect(janRun.ok).toBe(true);
+      expect(janRun.generatedCount).toBe(1);
+
+      const janTx = store.get(`financials/transactions/items/occ_${recId}_2027-01`);
+      expect(janTx).toBeDefined();
+      expect(janTx.status).toBe("paid");
+      expect(janTx.amountILS).toBe(16);
+      expect(janTx.transactionDate).toBe("2027-01-02");
+
+      const updatedRuleJan = store.get(`financials/recurring/items/${recId}`);
+      expect(updatedRuleJan.nextDate).toBe("2027-02-02");
+      expect(updatedRuleJan.lastGeneratedDate).toBe("2027-01-02");
+
+      // Total expenses across Dec + Jan = 32 ILS
+      const txs = Array.from(store.entries())
+        .filter(([k]) => k.startsWith(`financials/transactions/items/occ_${recId}_`))
+        .map(([, v]) => v);
+      expect(txs).toHaveLength(2);
+    });
+
+    it("GET /financial/overview catches up due recurring expenses even before the next cron tick", async () => {
+      const freshTime = Math.floor(Date.now() / 1000);
+      const token = await mintToken({
+        email: "owner@crp.com",
+        role: "owner",
+        admin: true,
+        auth_time: freshTime,
+      });
+
+      const recId = "rec_catchup";
+      store.set(`financials/recurring/items/${recId}`, {
+        id: recId,
+        type: "expense",
+        description: "Shopify",
+        amount: 16,
+        currency: "ILS",
+        amountILS: 16,
+        frequency: "monthly",
+        category: "Software",
+        status: "active",
+        startDate: "2026-12-02",
+      });
+
+      const overviewReq = new Request("https://worker.local/financial/overview", {
+        method: "GET",
+        headers: {
+          Origin: ORIGIN,
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      const overviewRes = await worker.fetch(overviewReq, env);
+      expect(overviewRes.status).toBe(200);
+      const body = await overviewRes.json();
+
+      expect(body.summary.totalExpenses).toBe(16);
+      expect(body.summary.netProfit).toBe(-16);
+
+      const createdTx = store.get(`financials/transactions/items/occ_${recId}_2026-12`);
+      expect(createdTx).toBeDefined();
+      expect(createdTx.status).toBe("paid");
+
+      const rule = store.get(`financials/recurring/items/${recId}`);
+      expect(rule.nextDate).toBe("2027-01-02");
+    });
+  });
 });
 

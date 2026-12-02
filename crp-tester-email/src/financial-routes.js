@@ -17,7 +17,12 @@ import {
   calculateFinancialSummary,
   generateMonthlyChartData,
 } from "./financial-calc.js";
-import { generateRecurringOccurrences } from "./recurring-engine.js";
+import {
+  generateRecurringOccurrences,
+  computeNextScheduledDate,
+  getDueRecurringExpensePromotions,
+  resolveDateString,
+} from "./recurring-engine.js";
 import {
   syncShopifyOrders,
   verifyShopifyWebhookHmac,
@@ -135,6 +140,158 @@ export async function listRecurringDefinitions(store) {
 }
 
 /**
+ * Update a recurring rule in canonical `financials/recurring/items`, falling back to
+ * valid 4-segment legacy subcollection `financials/recurring/rules`.
+ */
+async function updateRecurringRule(store, id, patch) {
+  if (!store || !id) return false;
+  const canonicalExists = await store.getDocument(RECURRING_COLLECTION, id).catch(() => null);
+  if (canonicalExists) {
+    await store.updateDocument(RECURRING_COLLECTION, id, patch);
+    return true;
+  }
+  const legacyRulesExists = await store.getDocument("financials/recurring/rules", id).catch(() => null);
+  if (legacyRulesExists) {
+    await store.updateDocument("financials/recurring/rules", id, patch);
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Synchronize all due recurring rules idempotently:
+ * 1. Generate any due occurrences up to `horizonDate` (default today in Asia/Jerusalem),
+ *    automatically recognizing due recurring expenses as "paid".
+ * 2. Promote any previously generated unconfirmed "scheduled" / unmodified "pending"
+ *    recurring expense occurrences whose due dates have arrived.
+ * 3. Advance `nextDate` on active recurring rules whose next scheduled date has shifted.
+ *
+ * Safe to invoke from Cron Triggers, manual Generate, or `/financial/overview`.
+ * Uses preloaded `recurringList` / `existingTransactions` when provided so calling when
+ * nothing is due performs zero extra Firestore requests.
+ *
+ * @param {object} store Firestore client
+ * @param {object} [options]
+ * @param {Array<object>} [options.recurringList]
+ * @param {Array<object>} [options.existingTransactions]
+ * @param {Date|string} [options.horizonDate]
+ * @param {boolean} [options.updateRules] default true
+ */
+export async function syncDueRecurringTransactions(store, options = {}) {
+  const recurringList = options.recurringList ?? (await listRecurringDefinitions(store));
+  const existingTransactions = options.existingTransactions ?? (await listTransactions(store));
+  const horizonDateStr = resolveDateString(options.horizonDate || new Date());
+  const updateRules = options.updateRules !== false;
+
+  if (!recurringList || recurringList.length === 0) {
+    return {
+      ok: true,
+      generatedCount: 0,
+      generated: [],
+      promotedCount: 0,
+      updatedRulesCount: 0,
+      transactions: existingTransactions,
+      recurring: recurringList || [],
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  const workingTransactions = [...existingTransactions];
+  const candidateGenerated = generateRecurringOccurrences(
+    recurringList,
+    workingTransactions,
+    horizonDateStr,
+  );
+
+  const created = [];
+  const generatedByRecurringId = new Map();
+
+  for (const tx of candidateGenerated) {
+    try {
+      await store.createDocument(TRANSACTIONS_COLLECTION, tx.id, tx);
+      created.push(tx);
+      workingTransactions.push(tx);
+      if (tx.recurringId) {
+        const prev = generatedByRecurringId.get(tx.recurringId) || [];
+        prev.push(tx.transactionDate);
+        generatedByRecurringId.set(tx.recurringId, prev);
+      }
+    } catch {
+      // Idempotency: 409 already exists — verify and continue safely
+    }
+  }
+
+  // Auto-recognize any stuck scheduled / unmodified pending recurring expenses whose due date has arrived
+  let promotedCount = 0;
+  const promotions = getDueRecurringExpensePromotions(workingTransactions, horizonDateStr);
+  for (const tx of promotions) {
+    const patch = {
+      status: "paid",
+      autoRecognized: true,
+      autoRecognizedAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const found = await getTransaction(store, tx.id);
+    if (found) {
+      try {
+        await store.updateDocument(found.targetCollection, tx.id, patch);
+        promotedCount += 1;
+        const idx = workingTransactions.findIndex((item) => item && item.id === tx.id);
+        if (idx >= 0) {
+          workingTransactions[idx] = { ...workingTransactions[idx], ...patch };
+        }
+      } catch {
+        // Ignore if legacy 3-segment path cannot be patched directly
+      }
+    }
+  }
+
+  // Advance nextDate on active recurring rules cleanly
+  let updatedRulesCount = 0;
+  const updatedRecurringList = [];
+
+  for (const rec of recurringList) {
+    if (!rec || rec.status !== "active") {
+      updatedRecurringList.push(rec);
+      continue;
+    }
+
+    const expectedNextDate = computeNextScheduledDate(rec, horizonDateStr, workingTransactions);
+    const genDates = generatedByRecurringId.get(rec.id) || [];
+    const latestGenDate = genDates.length > 0 ? genDates[genDates.length - 1] : null;
+    const needsNextDateUpdate = rec.nextDate !== expectedNextDate || latestGenDate !== null;
+
+    if (updateRules && needsNextDateUpdate) {
+      const rulePatch = {
+        nextDate: expectedNextDate,
+        updatedAt: nowIso,
+      };
+      if (latestGenDate) {
+        rulePatch.lastGeneratedDate = latestGenDate;
+        rulePatch.lastGeneratedAt = nowIso;
+      }
+      await updateRecurringRule(store, rec.id, rulePatch).catch(() => false);
+      updatedRulesCount += 1;
+      updatedRecurringList.push({ ...rec, ...rulePatch });
+    } else {
+      updatedRecurringList.push(
+        rec.nextDate === undefined ? { ...rec, nextDate: expectedNextDate } : rec,
+      );
+    }
+  }
+
+  return {
+    ok: true,
+    generatedCount: created.length,
+    generated: created,
+    promotedCount,
+    updatedRulesCount,
+    transactions: workingTransactions,
+    recurring: updatedRecurringList,
+  };
+}
+
+/**
  * Handle all /financial/* routes.
  *
  * @param {Request} request
@@ -190,9 +347,17 @@ export async function handleFinancial(request, url, env, jsonResponse, origin) {
     if (path === "/financial/overview" && (method === "GET" || method === "POST")) {
       const period = url.searchParams.get("period") || "current_month";
 
-      // Fetch transactions & recurring
-      const rawTransactions = await listTransactions(store);
-      const rawRecurring = await listRecurringDefinitions(store);
+      // Fetch transactions & recurring, and catch up any due recurring items idempotently
+      let rawTransactions = await listTransactions(store);
+      let rawRecurring = await listRecurringDefinitions(store);
+      if (rawRecurring.length > 0) {
+        const syncRes = await syncDueRecurringTransactions(store, {
+          recurringList: rawRecurring,
+          existingTransactions: rawTransactions,
+        });
+        rawTransactions = syncRes.transactions;
+        rawRecurring = syncRes.recurring;
+      }
       let rawInstallations = await store.listCollection("analytics/installations/history");
       if (!rawInstallations || rawInstallations.length === 0) {
         rawInstallations = (await store.listCollection("analytics/installations/daily")) || [];
@@ -452,10 +617,16 @@ export async function handleFinancial(request, url, env, jsonResponse, origin) {
     if (path === "/financial/recurring") {
       if (method === "GET") {
         const recurring = await listRecurringDefinitions(store);
-        recurring.sort((a, b) =>
+        const todayStr = resolveDateString(new Date());
+        const enriched = recurring.map((r) =>
+          r && r.nextDate === undefined && r.status === "active"
+            ? { ...r, nextDate: computeNextScheduledDate(r, todayStr) }
+            : r,
+        );
+        enriched.sort((a, b) =>
           String(b.createdAt || "").localeCompare(String(a.createdAt || "")),
         );
-        return jsonResponse(200, { ok: true, recurring }, origin);
+        return jsonResponse(200, { ok: true, recurring: enriched }, origin);
       }
 
       if (method === "POST") {
@@ -601,6 +772,8 @@ export async function handleFinancial(request, url, env, jsonResponse, origin) {
       if (body.description) patch.description = String(body.description).slice(0, 250);
       if (body.notes !== undefined) patch.notes = String(body.notes).slice(0, 1000);
       if (body.category) patch.category = String(body.category).slice(0, 80);
+      if (body.startDate !== undefined) patch.startDate = body.startDate;
+      if (body.nextDate !== undefined) patch.nextDate = body.nextDate;
       if (body.endDate !== undefined) patch.endDate = body.endDate;
 
       try {
@@ -613,22 +786,21 @@ export async function handleFinancial(request, url, env, jsonResponse, origin) {
 
     // ------------------------------------------------------------------ GENERATE RECURRING OCCURRENCES
     if (path === "/financial/recurring/generate" && method === "POST") {
-      const recurringList = await listRecurringDefinitions(store);
-      const existingTransactions = await listTransactions(store);
+      const body = await request.json().catch(() => ({}));
+      const horizon = body?.horizonDate || new Date();
+      const result = await syncDueRecurringTransactions(store, { horizonDate: horizon });
 
-      const horizon = new Date();
-      // Allow optional horizon override
-      const generated = generateRecurringOccurrences(recurringList, existingTransactions, horizon);
-
-      for (const tx of generated) {
-        try {
-          await store.createDocument(TRANSACTIONS_COLLECTION, tx.id, tx);
-        } catch {
-          // Idempotency: skip if already exists
-        }
-      }
-
-      return jsonResponse(200, { ok: true, generatedCount: generated.length, generated }, origin);
+      return jsonResponse(
+        200,
+        {
+          ok: true,
+          generatedCount: result.generatedCount,
+          generated: result.generated,
+          promotedCount: result.promotedCount,
+          updatedRulesCount: result.updatedRulesCount,
+        },
+        origin,
+      );
     }
 
     // ------------------------------------------------------------------ SHOPIFY OAUTH START

@@ -39,7 +39,7 @@ import {
 } from "./tester-portal.js";
 import { buildSaveUrl, accountIdFor, ISSUER_ID } from "./wallet.js";
 import { activeForStatus } from "./tester-lifecycle.js";
-import { handleFinancial } from "./financial-routes.js";
+import { handleFinancial, syncDueRecurringTransactions } from "./financial-routes.js";
 
 const USERS = "users";
 
@@ -763,6 +763,39 @@ export default {
     }
 
     return json(200, { ok: true, id: sent.id }, origin);
+  },
+
+  /**
+   * Cloudflare Cron Trigger handler.
+   * Automatically generates due recurring transactions, recognizes routine recurring expenses,
+   * and advances `nextDate` on active rules in the background without requiring dashboard visits.
+   */
+  async scheduled(event, env, ctx) {
+    const projectId = env.FIREBASE_PROJECT_ID;
+    const sa = env.FIREBASE_SERVICE_ACCOUNT_JSON;
+    if (!sa || !projectId) {
+      console.warn("scheduled recurring sync skipped: Firestore credentials not configured.");
+      return { ok: false, skipped: true };
+    }
+
+    const store = createFirestore(sa, projectId);
+    const runDate = event?.scheduledTime ? new Date(event.scheduledTime) : new Date();
+    const task = syncDueRecurringTransactions(store, { horizonDate: runDate });
+    if (ctx && typeof ctx.waitUntil === "function") {
+      ctx.waitUntil(task);
+    }
+    const result = await task;
+    console.log(
+      "scheduled recurring sync completed",
+      JSON.stringify({
+        scheduledTime: event?.scheduledTime || null,
+        cron: event?.cron || null,
+        generatedCount: result.generatedCount,
+        promotedCount: result.promotedCount,
+        updatedRulesCount: result.updatedRulesCount,
+      }),
+    );
+    return result;
   },
 };
 

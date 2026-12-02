@@ -345,7 +345,8 @@ function setupEventListeners() {
  * Load all financial data: Overview, Transactions, Recurring.
  */
 export async function loadAllFinancialData() {
-  await Promise.all([loadOverview(), loadTransactions(), loadRecurring()]);
+  await loadOverview();
+  await Promise.all([loadTransactions(), loadRecurring()]);
 }
 
 /**
@@ -801,6 +802,28 @@ function renderRecurringTable() {
     const typeBadge = `<span class="pill pill--${isRev ? 'revenue' : 'expense'}">${isRev ? 'Revenue' : 'Expense'}</span>`;
     const statusPill = `<span class="pill pill--${r.status}">${escapeHtml(r.status)}</span>`;
 
+    let nextDatePrimary;
+    if (r.status === "ended") {
+      nextDatePrimary = "Ended";
+    } else if (r.status === "paused") {
+      nextDatePrimary = r.nextDate || r.startDate || "Paused";
+    } else if (r.nextDate === null) {
+      nextDatePrimary = "Completed";
+    } else {
+      nextDatePrimary = r.nextDate || r.startDate || "—";
+    }
+
+    const subMetaParts = [];
+    if (r.startDate && r.startDate !== nextDatePrimary) {
+      subMetaParts.push(`Started ${escapeHtml(r.startDate)}`);
+    }
+    if (r.endDate) {
+      subMetaParts.push(`Ends ${escapeHtml(r.endDate)}`);
+    }
+    const subMeta = subMetaParts.length
+      ? `<div class="muted" style="font-size:0.75rem;">${subMetaParts.join(" · ")}</div>`
+      : "";
+
     return `
       <tr data-id="${escapeHtml(r.id)}">
         <td><strong>${escapeHtml(r.description)}</strong></td>
@@ -808,7 +831,7 @@ function renderRecurringTable() {
         <td><span class="category-pill">${escapeHtml(r.frequency)}</span></td>
         <td>${formatCurrency(r.amount, r.currency)}</td>
         <td><strong>${formatILS(r.amountILS)}</strong></td>
-        <td><span class="date-range">${escapeHtml(r.startDate)} ${r.endDate ? `→ ${escapeHtml(r.endDate)}` : ''}</span></td>
+        <td><strong>${escapeHtml(nextDatePrimary)}</strong>${subMeta}</td>
         <td>${statusPill}</td>
         <td class="actions">
           <button class="btn btn-rec-toggle" data-id="${escapeHtml(r.id)}" data-status="${r.status}" type="button">
@@ -1087,8 +1110,7 @@ async function handleRecurringSubmit(e) {
     });
     showToast("Recurring definition created.", "ok");
     document.getElementById("modal-recurring")?.close();
-    loadRecurring();
-    loadOverview();
+    await loadAllFinancialData();
   } catch (err) {
     showToast(err.message, "error");
   } finally {

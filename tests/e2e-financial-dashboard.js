@@ -35,6 +35,10 @@ pass("Early Access and Financial sections properly separated and contained");
 assert.ok(html.includes('id="subtab-financial-overview"'), "Missing Overview subtab");
 assert.ok(html.includes('id="subtab-financial-transactions"'), "Missing Transactions subtab");
 assert.ok(html.includes('id="subtab-financial-recurring"'), "Missing Recurring subtab");
+assert.ok(html.includes('id="modal-recurring"'), "Missing recurring modal");
+assert.ok(html.includes("<th>Next Date</th>"), "Recurring table must show Next Date column");
+assert.ok(js.includes("nextDatePrimary"), "Recurring table renderer must display next scheduled date");
+pass("All three financial subviews defined in sub-navigation");
 pass("All three financial subviews defined in sub-navigation");
 
 // 4. KPI Performance elements

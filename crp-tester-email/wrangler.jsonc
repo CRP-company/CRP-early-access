@@ -28,6 +28,14 @@
 		"RATE_LIMITING": "true",
 		"SHOPIFY_STORE_DOMAIN": "scxtax-ra.myshopify.com",
 		"GOOGLE_PLAY_REPORT_BUCKET": "pubsite_prod_7397695133408217043"
+	},
+	/**
+	 * Cloudflare Cron Triggers for background recurring expense/revenue automation.
+	 * Runs every 6 hours (including 00:00 UTC) so due recurring expenses are generated
+	 * and recognized automatically without visiting the dashboard.
+	 */
+	"triggers": {
+		"crons": ["0 */6 * * *"]
 	}
 	/**
 	 * Static Assets

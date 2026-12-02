@@ -243,12 +243,21 @@ export function validateRecurringDefinition(input) {
 
   const category = String(input.category || "Other").trim();
 
-  // Start date
+  // Start date & nextDate (accept nextDate as alias if startDate omitted)
   let startDate = new Date().toISOString().split("T")[0];
-  if (input.startDate) {
-    const parsed = new Date(input.startDate);
+  const rawStart = input.startDate || input.nextDate;
+  if (rawStart) {
+    const parsed = new Date(rawStart);
     if (!Number.isNaN(parsed.getTime())) {
       startDate = parsed.toISOString().split("T")[0];
+    }
+  }
+
+  let nextDate = startDate;
+  if (input.nextDate) {
+    const parsedNext = new Date(input.nextDate);
+    if (!Number.isNaN(parsedNext.getTime())) {
+      nextDate = parsedNext.toISOString().split("T")[0];
     }
   }
 
@@ -275,6 +284,7 @@ export function validateRecurringDefinition(input) {
       category,
       status,
       startDate,
+      nextDate,
       endDate,
     },
   };
