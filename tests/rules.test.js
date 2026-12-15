@@ -595,6 +595,13 @@ test("anonymous CAN directly get a hash-keyed tester index pointer but CANNOT en
   await assertSucceeds(getDoc(doc(asAdmin(), "testerIndex", "hash-abc")));
 });
 
+test("clients CANNOT read or write Questions & Updates content or responses directly", async () => {
+  await assertFails(getDoc(doc(asAdmin(), "contentItems", "c_test")));
+  await assertFails(setDoc(doc(asAdmin(), "contentItems", "c_test"), { kind: "question", text: "Forged?", status: "published" }));
+  await assertFails(setDoc(doc(asUser("u2", "tester@example.com"), "contentItems", "c_test", "responses", "u2"), { text: "Forged credit" }));
+  await assertFails(getDocs(collection(asUser("u2", "tester@example.com"), "contentItems", "c_test", "responses")));
+});
+
 test("nobody can write the tester index from a client", async () => {
   await assertFails(setDoc(doc(anon(), "testerIndex", "forged"), { testerId: "t_seed" }));
   await assertFails(setDoc(doc(asAdmin(), "testerIndex", "forged"), { testerId: "t_seed" }));

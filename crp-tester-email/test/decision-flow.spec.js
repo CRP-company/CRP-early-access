@@ -753,8 +753,9 @@ describe("APPROVAL", () => {
     expect(mail.to).toEqual(["alex@example.com"]);
     expect(mail.subject).toBe("You're in — CRP Testing Program");
     expect(mail.html).toContain("You're officially part of the CRP Testing Program");
-    expect(mail.html).toContain("TESTER #1");
+    expect(mail.html).toContain("Your tester number is #1.");
     expect(mail.html).toContain("ADD TO GOOGLE WALLET");
+    expect(mail.html).toContain("DASHBOARD");
     expect(mail.html).toContain(result.saveUrl);
     expect(mail.text).toContain("TESTER #1");
     expect(mail.text).toContain(result.saveUrl);
@@ -1059,35 +1060,44 @@ describe("acceptance email content", () => {
     const mail = build();
     expect(mail.subject).toBe("You're in — CRP Testing Program");
     expect(mail.html).toContain("You're officially part of the CRP Testing Program");
-    expect(mail.html).toContain("TESTER #7");
+    expect(mail.html).toContain("Your tester number is #7.");
     expect(mail.text).toContain("TESTER #7");
   });
 
-  it("renders the Add to Google Wallet button as a link", () => {
+  it("renders the Add to Google Wallet and Dashboard buttons as links", () => {
     const mail = build();
     expect(mail.html).toContain('href="' + SAVE_URL + '"');
     expect(mail.html).toContain("ADD TO GOOGLE WALLET");
+    expect(mail.html).toContain('href="https://crp-company.github.io/CRP-early-access/tester/index.html"');
+    expect(mail.html).toContain("DASHBOARD");
     expect(mail.text).toContain(SAVE_URL);
+    expect(mail.text).toContain("DASHBOARD:");
+    expect(mail.text).toContain("https://crp-company.github.io/CRP-early-access/tester/index.html");
   });
 
-  it("explains what the card is for and that iPhone users need no setup", () => {
+  it("tells iPhone users they need no Wallet setup", () => {
     const mail = build();
     // Both the html and the plain-text alternative must carry the same wording:
     // a text-only client must never receive different information.
     for (const rendered of [mail.html, mail.text]) {
-      expect(rendered).toContain("helps us verify your identity as a tester");
       expect(rendered).toContain("no Wallet setup is required");
     }
+    expect(mail.html).not.toContain("helps us verify your identity as a tester");
+    expect(mail.text).not.toContain("helps us verify your identity as a tester");
   });
 
-  it("uses the same CRP branding as the acknowledgement email", () => {
+  it("uses the same CRP branding as the acknowledgement email and the new celebration image", () => {
     const mail = build();
-    // Same logo, same footer, same privacy link, table-based layout.
+    // Same logo, same footer, same privacy link, table-based layout. The only
+    // <style> is the small mobile block for the buttons (progressive enhancement).
     expect(mail.html).toContain("github.com/CRP-company/CRP-early-access/blob/main/assets/CRPlogo.png?raw=true");
     expect(mail.html).toContain("&copy;2026 CRP. All rights reserved.");
     expect(mail.html).toContain("crp-company.github.io/CRP-Privacy-policy/");
     expect(mail.html).toContain("<table");
-    expect(mail.html).not.toContain("<style");
+    expect(mail.html).toContain("@media only screen and (max-width: 480px)");
+    expect(mail.html).toContain("celebrationSticker.png");
+    expect(mail.html).not.toContain("CRPtesterCARD-trim.png");
+    expect(mail.html).not.toContain("Visit CRP");
   });
 
   it("greets by first name and neutralises a hostile name", () => {

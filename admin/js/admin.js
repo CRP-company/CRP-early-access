@@ -65,6 +65,18 @@ const els = {
   feedbackBody: document.getElementById("feedback-body"),
   feedbackCount: document.getElementById("feedback-count"),
   feedbackFilter: document.getElementById("feedback-filter"),
+  contentCount: document.getElementById("content-count"),
+  contentList: document.getElementById("content-list"),
+  contentNew: document.getElementById("content-new"),
+  contentForm: document.getElementById("content-form"),
+  contentId: document.getElementById("content-id"),
+  contentKind: document.getElementById("content-kind"),
+  contentStatus: document.getElementById("content-status"),
+  contentText: document.getElementById("content-text"),
+  contentImageUrl: document.getElementById("content-image-url"),
+  contentFormError: document.getElementById("content-form-error"),
+  contentSave: document.getElementById("content-save"),
+  contentCancel: document.getElementById("content-cancel"),
 };
 
 const AREA_LABELS = {
@@ -75,6 +87,10 @@ const AREA_LABELS = {
 };
 
 let allFeedback = [];
+let allContent = [];
+let allContentQuestions = [];
+let allTestersForContent = [];
+let editingContent = null;
 
 let auth = null;
 let db = null;
@@ -353,6 +369,202 @@ function renderFeedback() {
 
 els.feedbackFilter.addEventListener("change", renderFeedback);
 
+/* -------------------------------------------------- Questions & Updates */
+
+function safeHttpsUrl(value) {
+  if (!value) return "";
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" ? url.toString() : "";
+  } catch {
+    return "";
+  }
+}
+
+function testerLabel(tester) {
+  return `${tester.name || tester.email || tester.userId}${tester.testerNumber ? ` #${tester.testerNumber}` : ""}`;
+}
+
+function renderContentResponses(question) {
+  const answeredIds = new Set((question.responses || []).map((r) => r.userId));
+  const answered = allTestersForContent.filter((t) => answeredIds.has(t.userId));
+  const notAnswered = allTestersForContent.filter((t) => !answeredIds.has(t.userId));
+  const rows = (question.responses || [])
+    .map((r) => {
+      const tester = allTestersForContent.find((t) => t.userId === r.userId);
+      return `<li><strong>${escapeHtml(tester ? testerLabel(tester) : r.email || r.userId)}</strong> <span class="muted">${formatDate(r.createdAt)}</span><div>${escapeHtml(r.text)}</div></li>`;
+    })
+    .join("");
+  return `
+    <div class="content-item__responses">
+      <h4>Responses (${answered.length} answered · ${notAnswered.length} not answered)</h4>
+      ${rows ? `<ul>${rows}</ul>` : `<p class="muted">No responses yet.</p>`}
+      ${notAnswered.length ? `<p class="muted" style="margin-top:0.5rem;"><strong>Not answered:</strong> ${notAnswered.map((t) => escapeHtml(testerLabel(t))).join(", ")}</p>` : ""}
+    </div>`;
+}
+
+function renderContent() {
+  els.contentCount.textContent = allContent.length;
+  els.contentList.innerHTML = "";
+  if (!allContent.length) {
+    els.contentList.innerHTML = `<p class="empty">No questions or updates yet.</p>`;
+    return;
+  }
+  const questionById = new Map(allContentQuestions.map((q) => [q.id, q]));
+  for (const item of allContent) {
+    const el = document.createElement("article");
+    el.className = "content-item";
+    const imageUrl = safeHttpsUrl(item.imageUrl);
+    const statusPill =
+      item.status === "published"
+        ? `<span class="pill pill--approved">Published</span>`
+        : item.status === "draft"
+          ? `<span class="pill pill--pending">Draft</span>`
+          : `<span class="pill pill--rejected">Archived</span>`;
+    const question = item.kind === "question" ? questionById.get(item.id) : null;
+    el.innerHTML = `
+      <div class="content-item__head">
+        <div>
+          <span class="pill ${item.kind === "question" ? "pill--pending" : "pill--approved"}">${item.kind === "question" ? "Question" : "Update"}</span>
+          ${statusPill}
+          <span class="muted">${formatDate(item.publishedAt || item.createdAt)}</span>
+        </div>
+        <div>
+          <button class="btn" data-content-edit="${escapeHtml(item.id)}">Edit</button>
+          ${
+            item.status === "published"
+              ? `<button class="btn btn--deactivate" data-content-archive="${escapeHtml(item.id)}">Archive</button>`
+              : `<button class="btn btn--approve" data-content-publish="${escapeHtml(item.id)}">Publish</button>`
+          }
+        </div>
+      </div>
+      <div class="content-item__text">${escapeHtml(item.text)}</div>
+      ${imageUrl ? `<img class="content-item__image" src="${escapeHtml(imageUrl)}" alt="">` : ""}
+      ${question ? renderContentResponses(question) : ""}
+    `;
+    els.contentList.appendChild(el);
+  }
+}
+
+async function loadContent() {
+  if (!WORKER_URL) return;
+  try {
+    const token = await auth.currentUser.getIdToken(true);
+    const result = await postToWorker({ url: `${WORKER_URL}/content-list`, token, body: {} });
+    allContent = result.items || [];
+    allContentQuestions = result.questions || [];
+    allTestersForContent = result.testers || [];
+    renderContent();
+  } catch (error) {
+    console.warn("CRP: could not load Questions & Updates", error);
+  }
+}
+
+function resetContentForm() {
+  editingContent = null;
+  els.contentForm.hidden = true;
+  els.contentForm.reset();
+  els.contentId.value = "";
+  els.contentKind.disabled = false;
+  els.contentFormError.textContent = "";
+}
+
+function openContentEditor(item = null) {
+  editingContent = item;
+  els.contentForm.hidden = false;
+  els.contentFormError.textContent = "";
+  els.contentId.value = item?.id || "";
+  els.contentKind.value = item?.kind || "question";
+  els.contentKind.disabled = Boolean(item);
+  els.contentStatus.value = item?.status || "published";
+  els.contentText.value = item?.text || "";
+  els.contentImageUrl.value = item?.imageUrl || "";
+  els.contentSave.textContent = item ? "Save changes" : "Create";
+  els.contentText.focus();
+}
+
+async function saveContent(event) {
+  event.preventDefault();
+  els.contentFormError.textContent = "";
+  const kind = editingContent?.kind || els.contentKind.value;
+  const status = els.contentStatus.value;
+  const text = els.contentText.value.trim();
+  if (!text) {
+    els.contentFormError.textContent = "Text is required.";
+    return;
+  }
+
+  const rawImageUrl = els.contentImageUrl.value.trim();
+  let imageUrl = null;
+  if (rawImageUrl) {
+    try {
+      const parsed = new URL(rawImageUrl);
+      if (parsed.protocol !== "https:") throw new Error("Image URL must use HTTPS.");
+      imageUrl = parsed.toString();
+    } catch (error) {
+      els.contentFormError.textContent = error.message || "Image URL must be a valid HTTPS URL.";
+      return;
+    }
+  }
+
+  setBusy(els.contentSave, true);
+  try {
+    const token = await auth.currentUser.getIdToken(true);
+    const imagePath = null;
+    if (editingContent) {
+      await postToWorker({
+        url: `${WORKER_URL}/content-update`,
+        token,
+        body: { id: editingContent.id, status, text, imageUrl, imagePath },
+      });
+      toast("Question/update saved.");
+    } else {
+      await postToWorker({
+        url: `${WORKER_URL}/content-create`,
+        token,
+        body: { kind, status, text, imageUrl, imagePath },
+      });
+      toast("Question/update created.");
+    }
+    resetContentForm();
+    await loadContent();
+  } catch (error) {
+    els.contentFormError.textContent = error.message || "Could not save this item.";
+  } finally {
+    setBusy(els.contentSave, false);
+  }
+}
+
+async function setContentStatus(id, status, button) {
+  const item = allContent.find((entry) => entry.id === id);
+  if (!item || !WORKER_URL) return;
+  setBusy(button, true);
+  try {
+    const token = await auth.currentUser.getIdToken(true);
+    await postToWorker({
+      url: `${WORKER_URL}/content-update`,
+      token,
+      body: {
+        id,
+        status,
+        text: item.text,
+        imageUrl: item.imageUrl || null,
+        imagePath: null,
+      },
+    });
+    toast(status === "published" ? "Published." : "Archived.");
+    await loadContent();
+  } catch (error) {
+    toast(error.message || "Could not update status.", "error");
+  } finally {
+    setBusy(button, false);
+  }
+}
+
+els.contentNew.addEventListener("click", () => openContentEditor());
+els.contentCancel.addEventListener("click", resetContentForm);
+els.contentForm.addEventListener("submit", saveContent);
+
 function subscribeRequests() {
   const status = els.requestFilter.value;
   const constraints = [orderBy("createdAt", "desc"), limit(100)];
@@ -630,6 +842,9 @@ document.addEventListener("click", (event) => {
   const walletBtn = el.closest("[data-wallet]");
   const removeBtn = el.closest("[data-remove]");
   const requestDetails = el.closest("[data-request-details]");
+  const contentEdit = el.closest("[data-content-edit]");
+  const contentPublish = el.closest("[data-content-publish]");
+  const contentArchive = el.closest("[data-content-archive]");
 
   if (approve) decideRequest(approve.dataset.approve, "approved", approve);
   else if (reject) decideRequest(reject.dataset.reject, "rejected", reject);
@@ -638,6 +853,9 @@ document.addEventListener("click", (event) => {
   else if (deactivate) toggleTester(deactivate.dataset.deactivate, false, deactivate);
   else if (removeBtn) removeTester(removeBtn.dataset.remove, removeBtn);
   else if (walletBtn) issueWallet(walletBtn.dataset.wallet, walletBtn);
+  else if (contentEdit) openContentEditor(allContent.find((item) => item.id === contentEdit.dataset.contentEdit));
+  else if (contentPublish) setContentStatus(contentPublish.dataset.contentPublish, "published", contentPublish);
+  else if (contentArchive) setContentStatus(contentArchive.dataset.contentArchive, "archived", contentArchive);
 });
 
 /* ------------------------------------------------------------------ *
@@ -678,6 +896,7 @@ function showApp() {
   // Awaited nowhere on purpose: the roster renders from its own live
   // subscription, and the request queue should not wait on this fetch.
   loadFeedback();
+  loadContent();
   warnIfWorkerUnconfigured();
 
   try {

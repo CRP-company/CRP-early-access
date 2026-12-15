@@ -134,6 +134,57 @@
           </table>
         </div>
       </section>
+
+      <section class="panel">
+        <div class="panel__head">
+          <h2>Questions &amp; Updates <span class="count" id="content-count">0</span></h2>
+          <button id="content-new" class="btn btn--primary" type="button">+ New question or update</button>
+        </div>
+        <p class="panel__hint">
+          Published questions appear in the tester dashboard. A saved response counts as one Monthly Request.
+          Updates are informational only and never count.
+        </p>
+
+        <form id="content-form" hidden>
+          <input id="content-id" type="hidden">
+          <div class="form-grid">
+            <div class="form-row">
+              <div class="form-field">
+                <label for="content-kind">Type</label>
+                <select id="content-kind" required>
+                  <option value="question">Question</option>
+                  <option value="update">Update</option>
+                </select>
+              </div>
+              <div class="form-field">
+                <label for="content-status">Status</label>
+                <select id="content-status" required>
+                  <option value="published" selected>Published</option>
+                  <option value="draft">Draft</option>
+                  <option value="archived">Archived</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-field">
+              <label for="content-text">Text</label>
+              <textarea id="content-text" rows="4" maxlength="4000" required></textarea>
+            </div>
+            <div class="form-field">
+              <label for="content-image-url">Image URL (optional, HTTPS)</label>
+              <input id="content-image-url" type="url" inputmode="url" placeholder="https://…">
+            </div>
+            <p id="content-form-error" class="login__error" role="alert"></p>
+            <div class="content-form-actions">
+              <button id="content-save" class="btn btn--primary" type="submit">Save</button>
+              <button id="content-cancel" class="btn" type="button">Cancel</button>
+            </div>
+          </div>
+        </form>
+
+        <div id="content-list" class="content-list">
+          <p class="empty">No questions or updates yet.</p>
+        </div>
+      </section>
     </div>
 
     <!-- ======================================================== FINANCIAL SECTION -->

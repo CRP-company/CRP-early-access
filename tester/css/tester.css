@@ -355,6 +355,49 @@ textarea {
   font-size: 0.9rem;
 }
 
+.content-item {
+  padding: 1rem 0;
+  border-bottom: 1px solid #e6e6e3;
+}
+
+.content-item:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.content-item__meta {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.65rem;
+}
+
+.content-item__text {
+  font-size: 0.98rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.content-item__image {
+  display: block;
+  width: 100%;
+  max-height: 420px;
+  object-fit: contain;
+  border-radius: 14px;
+  margin-top: 0.85rem;
+  background: #fff;
+}
+
+.content-response-form textarea {
+  min-height: 96px;
+}
+
+.content-response-form .btn {
+  margin-top: 0.85rem;
+}
+
 .footer {
   text-align: center;
   font-size: 0.78rem;

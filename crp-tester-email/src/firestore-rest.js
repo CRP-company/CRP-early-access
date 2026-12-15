@@ -717,6 +717,50 @@ export function createFirestore(secretJson, projectId) {
    * A 404 is surfaced as `status: 404` on the thrown error, so callers can treat
    * "already gone" as success without a pre-read.
    */
+  /**
+   * Atomically claim a tester’s single response to a question and mint the
+   * one Monthly Request credit for it.
+   *
+   * Both documents must be created-if-absent in the same transaction:
+   * - contentItems/{questionId}/responses/{userId}
+   * - users/{userId}/feedback/question_{questionId}
+   *
+   * If a retry or concurrent request has already created either document,
+   * Firestore rejects the whole commit (409), so the tester cannot receive a
+   * second credit for the same question.
+   */
+  async function createQuestionResponseWithCredit({ questionId, userId, responseDoc, feedbackDoc }) {
+    const transaction = await beginTransaction();
+    try {
+      const writes = [
+        {
+          update: {
+            name: docPath(`contentItems/${questionId}/responses`, userId),
+            fields: encodeFields(responseDoc),
+          },
+          currentDocument: { exists: false },
+        },
+        {
+          update: {
+            name: docPath(`users/${userId}/feedback`, `question_${questionId}`),
+            fields: encodeFields(feedbackDoc),
+          },
+          currentDocument: { exists: false },
+        },
+      ];
+      await commit(transaction, writes);
+      return { created: true };
+    } catch (error) {
+      await rollback(transaction);
+      if (error?.status === 409 || error?.status === 412) {
+        const duplicate = new Error("You have already answered this question.");
+        duplicate.status = 409;
+        throw duplicate;
+      }
+      throw error;
+    }
+  }
+
   async function deleteDocument(collection, id) {
     const res = await fetch(pathUrl(`${collection}/${id}`), {
       method: "DELETE",
@@ -746,6 +790,7 @@ export function createFirestore(secretJson, projectId) {
     removeTesterToHistory,
     rejectRequestAndReleaseMarker,
     releaseRejectedRequestMarker,
+    createQuestionResponseWithCredit,
     docName,
     docPath,
   };

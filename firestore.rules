@@ -77,9 +77,13 @@ service cloud.firestore {
           'area',
           'status',
           'period',
+          'contentId',
+          'contentKind',
           'createdAt',
           'updatedAt'
         ])
+        && (!('contentKind' in data) || data.contentKind == 'question')
+        && (!('contentId' in data) || data.contentId is string)
         && data.title is string
         && data.title.size() >= 3
         && data.title.size() <= 120
@@ -260,6 +264,21 @@ service cloud.firestore {
       // record of what was asked for, so a tester cannot edit a submission after
       // the fact. Staff triage goes through the Worker, which re-checks the claim.
       allow update, delete: if isAdmin();
+    }
+
+    // ------------------------------------------------- Questions & Updates
+    // Content and responses are Worker-only. The admin dashboard and tester
+    // portal talk to the Cloudflare Worker, which verifies the admin claim or
+    // the signed-in tester's roster record and then writes with a service
+    // account (bypassing these rules). Direct client access is denied here so
+    // a tampered client cannot publish content, read other testers' responses,
+    // or forge a Monthly Request credit.
+    match /contentItems/{contentId} {
+      allow read, write: if false;
+    }
+
+    match /contentItems/{contentId}/responses/{userId} {
+      allow read, write: if false;
     }
 
     // Monthly activity log (comments / reviews per month), used to decide who

@@ -37,6 +37,17 @@ import {
   MONTHLY_TARGET,
   PortalError,
 } from "./tester-portal.js";
+import {
+  ContentError,
+  createContentItem,
+  getAdminContentOverview,
+  getTesterContentFeed,
+  submitQuestionResponse,
+  updateContentItem,
+  validateContentInput,
+  validateContentPatch,
+  validateQuestionResponse,
+} from "./questions-updates.js";
 import { buildSaveUrl, accountIdFor, ISSUER_ID } from "./wallet.js";
 import { activeForStatus } from "./tester-lifecycle.js";
 import { handleFinancial, syncDueRecurringTransactions } from "./financial-routes.js";
@@ -237,6 +248,45 @@ async function handleTester(request, env, body, route, origin) {
     );
   }
 
+  // /content-feed: published Questions & Updates for this tester.
+  if (route === "/content-feed") {
+    const items = await getTesterContentFeed(store, tester);
+    return json(200, { ok: true, items }, origin);
+  }
+
+  // /question-response: answer one published question exactly once.
+  if (route === "/question-response") {
+    const rl = await checkRateLimit("/question-response", caller.uid, env);
+    if (!rl.allowed) {
+      return json(429, { ok: false, error: "Too many requests. Please slow down." }, origin, {
+        "Retry-After": String(rl.retryAfterSeconds),
+      });
+    }
+    const permission = canSubmitFeedback(tester);
+    if (!permission.allowed) {
+      return json(
+        403,
+        { ok: false, error: "Your tester account is not currently active, so responses are closed." },
+        origin,
+      );
+    }
+    try {
+      const validated = validateQuestionResponse(body);
+      const result = await submitQuestionResponse(store, {
+        questionId: body?.questionId,
+        tester,
+        email,
+        text: validated.text,
+      });
+      return json(201, { ok: true, ...result }, origin);
+    } catch (error) {
+      if (error instanceof ContentError) {
+        return json(error.status, { ok: false, error: error.message }, origin);
+      }
+      throw error;
+    }
+  }
+
   // /tester-me: everything the dashboard needs on load, in one call.
   if (route === "/tester-me") {
     const rl = await checkRateLimit("/tester-me", caller.uid, env);
@@ -255,6 +305,7 @@ async function handleTester(request, env, body, route, origin) {
     );
     const period = currentPeriod();
     const thisMonth = history.filter((f) => f.period === period).length;
+    const content = await getTesterContentFeed(store, tester);
 
     return json(
       200,
@@ -280,6 +331,7 @@ async function handleTester(request, env, body, route, origin) {
           .slice()
           .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")))
           .slice(0, 25),
+        content,
       },
       origin,
     );
@@ -389,6 +441,44 @@ async function handleAdmin(request, env, body, route, origin) {
   if (route === "/feedback-list") {
     const feedback = await listAllFeedback(store);
     return json(200, { ok: true, feedback }, origin);
+  }
+
+  if (route === "/content-list") {
+    const overview = await getAdminContentOverview(store);
+    const users = await store.listCollection(USERS);
+    const testers = users
+      .filter((user) => user.tester)
+      .map((user) => ({
+        userId: user.id,
+        testerId: user.tester.id || null,
+        name: user.tester.name || user.displayName || null,
+        email: user.tester.email || user.email || null,
+        testerNumber: typeof user.tester.testerNumber === "number" ? user.tester.testerNumber : null,
+        active: Boolean(user.tester.active),
+      }));
+    return json(200, { ok: true, ...overview, testers }, origin);
+  }
+
+  if (route === "/content-create") {
+    try {
+      const input = validateContentInput(body);
+      const item = await createContentItem(store, input, admin);
+      return json(201, { ok: true, item }, origin);
+    } catch (error) {
+      if (error instanceof ContentError) return json(error.status, { ok: false, error: error.message }, origin);
+      throw error;
+    }
+  }
+
+  if (route === "/content-update") {
+    try {
+      const patch = validateContentPatch(body);
+      const item = await updateContentItem(store, body?.id, patch);
+      return json(200, { ok: true, item }, origin);
+    } catch (error) {
+      if (error instanceof ContentError) return json(error.status, { ok: false, error: error.message }, origin);
+      throw error;
+    }
   }
 
   if (route === "/accept") {
@@ -574,6 +664,9 @@ export default {
       // the same Wallet module the approval email uses, so there is still only
       // one Wallet implementation.
       url.pathname === "/tester-wallet" ||
+      url.pathname === "/content-list" ||
+      url.pathname === "/content-create" ||
+      url.pathname === "/content-update" ||
       // Read every tester's feedback, so the dashboard can show what testers are
       // asking for alongside the roster.
       url.pathname === "/feedback-list";
@@ -583,6 +676,8 @@ export default {
     const isTesterRoute =
       url.pathname === "/tester-me" ||
       url.pathname === "/tester-check" ||
+      url.pathname === "/content-feed" ||
+      url.pathname === "/question-response" ||
       url.pathname === "/feedback";
 
     const isFinancialRoute = url.pathname.startsWith("/financial/");

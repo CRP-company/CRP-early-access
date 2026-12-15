@@ -58,6 +58,8 @@ const els = {
   feedbackCount: document.getElementById("feedback-count"),
   canSubmit: document.getElementById("can-submit"),
   blocked: document.getElementById("feedback-blocked"),
+  contentCount: document.getElementById("content-count"),
+  contentFeed: document.getElementById("content-feed"),
 };
 
 const AREA_LABELS = {
@@ -227,9 +229,92 @@ function renderFeedback(entries) {
   }
 }
 
+function safeImageUrl(item) {
+  if (item.imageUrl) {
+    try {
+      const url = new URL(item.imageUrl);
+      if (url.protocol === "https:") return url.toString();
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+
+function renderContent(items = []) {
+  els.contentCount.textContent = items.length;
+  els.contentFeed.innerHTML = "";
+
+  if (!items.length) {
+    els.contentFeed.innerHTML = `<p class="empty">No questions or updates yet.</p>`;
+    return;
+  }
+
+  for (const item of items) {
+    const article = document.createElement("article");
+    article.className = "content-item";
+    const imageUrl = safeImageUrl(item);
+    const label = item.kind === "question" ? "Question" : "Update";
+    const answered = item.kind === "question" && item.answered;
+    article.innerHTML = `
+      <div class="content-item__meta">
+        <span class="pill ${item.kind === "question" ? "pill--warn" : "pill--ok"}">${label}</span>
+        <span class="muted">${formatDate(item.publishedAt || item.createdAt)}</span>
+        <span class="pill ${answered ? "pill--ok" : ""}">${answered ? "Answered" : item.kind === "question" ? "Not answered" : "Info"}</span>
+      </div>
+      <p class="content-item__text">${escapeHtml(item.text)}</p>
+      ${imageUrl ? `<img class="content-item__image" src="${escapeHtml(imageUrl)}" alt="">` : ""}
+    `;
+
+    if (item.kind === "question") {
+      if (answered) {
+        const done = document.createElement("p");
+        done.className = "alert alert--info";
+        done.textContent = "Response submitted. Thank you!";
+        article.appendChild(done);
+      } else {
+        const form = document.createElement("form");
+        form.className = "content-response-form";
+        form.innerHTML = `
+          <label for="response-${escapeHtml(item.id)}">Your response</label>
+          <textarea id="response-${escapeHtml(item.id)}" maxlength="2000" required></textarea>
+          <button type="submit" class="btn btn--small">Submit response</button>
+          <p class="alert alert--error" role="alert" hidden></p>
+        `;
+        const feedbackEl = form.querySelector(".alert--error");
+        form.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const textarea = form.querySelector("textarea");
+          const text = textarea.value.trim();
+          feedbackEl.hidden = true;
+          if (text.length < 1) {
+            feedbackEl.textContent = "Write a response first.";
+            feedbackEl.hidden = false;
+            return;
+          }
+          const button = form.querySelector("button[type=submit]");
+          setBusy(button, true, "Submitting…");
+          try {
+            await postToWorker("/question-response", { questionId: item.id, text });
+            await loadDashboard();
+          } catch (error) {
+            feedbackEl.textContent = error.message;
+            feedbackEl.hidden = false;
+          } finally {
+            setBusy(button, false);
+          }
+        });
+        article.appendChild(form);
+      }
+    }
+
+    els.contentFeed.appendChild(article);
+  }
+}
+
 function render(payload) {
   me = payload;
-  const { tester, activity, feedback } = payload;
+  const { tester, activity, feedback, content } = payload;
 
   els.name.textContent = tester.name ? `Hi, ${tester.name.split(" ")[0]}` : "Welcome back";
   els.meta.textContent = tester.testerNumber
@@ -238,6 +323,7 @@ function render(payload) {
 
   renderTarget(activity);
   renderFeedback(feedback || []);
+  renderContent(content || []);
 
   // The form is only shown when the Worker says this tester may submit. The
   // Worker re-checks on every write, so this is presentation, not the gate.

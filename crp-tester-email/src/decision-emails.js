@@ -4,14 +4,17 @@
  * These share the layout, escaping and plain-text fallback of
  * `buildApplicationReceivedEmail()` in email-template.js, so all three CRP
  * Tester Program emails read as one set. Email clients are a hostile rendering
- * environment, so everything is table-based with inline CSS: no flexbox, no
- * grid, no external stylesheet, no web fonts.
+ * environment, so the layout is table-based with inline CSS: no flexbox, no
+ * grid, no external stylesheet, no web fonts. The acceptance email also
+ * carries a small `<style>` block of mobile tweaks for its buttons; clients
+ * that strip it still get the complete inline layout.
  *
- * The acceptance email carries the tester's number and a "Save to Google
- * Wallet" button. That URL is a signed, single-tester JWT produced by the
- * Wallet issuer; it grants access only to that one pass and is safe to email.
- * No service-account credential, private key or Firebase token is ever
- * included — only the URL and the number.
+ * The acceptance email carries a "Save to Google Wallet" button and a link
+ * to the tester dashboard. The Wallet URL is a signed, single-tester JWT
+ * produced by the Wallet issuer; it grants access only to that one pass and
+ * is safe to email. No service-account credential, private key or Firebase
+ * token is ever included — only the Wallet URL, the tester number (in the
+ * preheader/plain-text version), and the public dashboard link.
  */
 
 import { escapeHtml, greetingFor } from "./email-template.js";
@@ -20,16 +23,93 @@ const DEFAULTS = {
   logoUrl: "https://github.com/CRP-company/CRP-early-access/blob/main/assets/CRPlogo.png?raw=true",
   siteUrl: "https://crp-company.github.io/CRP-early-access/",
   privacyUrl: "https://crp-company.github.io/CRP-Privacy-policy/",
+  celebrationUrl: "https://crp-company.github.io/CRP-early-access/assets/celebrationSticker.png",
+  walletIconUrl: "https://crp-company.github.io/CRP-early-access/assets/wallet-icon.svg",
+  dashboardIconUrl: "https://crp-company.github.io/CRP-early-access/assets/arrow_forward.svg",
+  dashboardUrl: "https://crp-company.github.io/CRP-early-access/tester/index.html",
 };
 
+/**
+ * Mobile-only tweaks for the acceptance email's action buttons. Progressive
+ * enhancement only: every rule that matters also has an inline-style fallback
+ * on the elements themselves, so clients that strip `<style>` (notably some
+ * Gmail contexts) still render the full desktop buttons.
+ */
+const ACCEPTANCE_HEAD_STYLE = `<style>
+  /* Mobile: icon-only dashboard */
+  @media only screen and (max-width: 480px) {
+    .dashboard-text {
+      display: none !important;
+    }
+
+    .dashboard-button {
+      padding: 14px !important;
+    }
+  }
+
+  /* Small phones */
+  @media only screen and (max-width: 380px) {
+    .action-button {
+      padding: 12px 16px !important;
+      font-size: 12px !important;
+    }
+
+    .action-button img {
+      width: 18px !important;
+      height: 18px !important;
+    }
+
+    .dashboard-button {
+      padding: 12px !important;
+    }
+  }
+
+  /* Very small phones */
+  @media only screen and (max-width: 340px) {
+    .action-button {
+      padding: 10px 12px !important;
+      font-size: 10px !important;
+      letter-spacing: 0 !important;
+      margin-left: 3px !important;
+      margin-right: 3px !important;
+    }
+
+    .action-button img {
+      width: 16px !important;
+      height: 16px !important;
+    }
+
+    .dashboard-button {
+      padding: 10px !important;
+    }
+  }
+</style>`;
+
 /** Shared shell so all three emails stay visually identical. */
-function shell({ subject, preheader, bodyRows, email }) {
+function shell({
+  subject,
+  preheader,
+  bodyRows,
+  email,
+  headStyle = "",
+  showSiteButton = true,
+}) {
+  const siteButtonRow = showSiteButton
+    ? `
+          <tr>
+            <td align="center" style="padding-bottom:36px;">
+              <a href="${DEFAULTS.siteUrl}" style="display:inline-block; padding:14px 34px; background:#000000; color:#ffffff; text-decoration:none; border-radius:40px; font-size:15px; font-weight:500;">Visit CRP</a>
+            </td>
+          </tr>`
+    : "";
+
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>${subject}</title>
+${headStyle}
 </head>
 <body style="margin:0; padding:0; background:#ffffff; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Helvetica,Arial,sans-serif; color:#1a1a1a; line-height:1.5; -webkit-font-smoothing:antialiased;">
 
@@ -49,12 +129,7 @@ function shell({ subject, preheader, bodyRows, email }) {
           </tr>
 
           ${bodyRows}
-
-          <tr>
-            <td align="center" style="padding-bottom:36px;">
-              <a href="${DEFAULTS.siteUrl}" style="display:inline-block; padding:14px 34px; background:#000000; color:#ffffff; text-decoration:none; border-radius:40px; font-size:15px; font-weight:500;">Visit CRP</a>
-            </td>
-          </tr>
+${siteButtonRow}
 
           <tr>
             <td align="center" style="border-top:1px solid #efefef; padding-top:24px;">
@@ -101,10 +176,10 @@ function footerText() {
  */
 export function buildAcceptanceEmail({ name, email, testerNumber, saveUrl }) {
   const greeting = escapeHtml(greetingFor(name));
-  // The number is server-allocated and numeric; the save URL is produced by our
-  // own Wallet issuer, never by a visitor. Both are escaped anyway, so a
-  // malformed value can never break out of an attribute or inject markup.
-  const number = escapeHtml(String(testerNumber));
+  // The save URL is produced by our own Wallet issuer, never by a visitor.
+  // It is escaped anyway, so a malformed value can never break out of an
+  // attribute or inject markup. The tester number is server-allocated and
+  // numeric, and now appears only in the preheader/plain-text version.
   const url = escapeHtml(saveUrl);
   const subject = "You're in — CRP Testing Program";
 
@@ -127,8 +202,8 @@ export function buildAcceptanceEmail({ name, email, testerNumber, saveUrl }) {
           <tr>
             <td align="center" style="padding:4px 0 24px;">
               <img
-                src="https://crp-company.github.io/CRP-early-access/assets/CRPtesterCARD-trim.png"
-                alt="CRP Tester Card"
+                src="${DEFAULTS.celebrationUrl}"
+                alt="CRP celebration sticker"
                 width="260"
                 style="display:block; width:260px; max-width:100%; height:auto; margin:0 auto; border:0; outline:none; text-decoration:none;"
               >
@@ -136,24 +211,25 @@ export function buildAcceptanceEmail({ name, email, testerNumber, saveUrl }) {
           </tr>
 
           <tr>
-            <td align="center" style="padding:8px 0 4px;">
-              <p style="margin:0; font-size:13px; letter-spacing:2px; color:#8a8a8a;">TESTER #${number}</p>
-            </td>
-          </tr>
+            <td align="center" style="padding:28px 0 36px;">
+              <!-- Google Wallet -->
+              <a href="${url}" class="action-button" aria-label="Add to Google Wallet" style="display:inline-block; padding:14px 24px; border:1px solid #000000; background:#ffffff; color:#000000; text-decoration:none; border-radius:40px; font-size:14px; font-weight:600; letter-spacing:0.3px; margin:0 6px 8px;">
+                <img src="${DEFAULTS.walletIconUrl}" width="20" height="20" alt="" style="display:inline-block; vertical-align:middle; margin-right:9px; border:0;">
+                <span style="vertical-align:middle;">ADD TO GOOGLE WALLET</span>
+              </a>
 
-          <tr>
-            <td align="center" style="padding:28px 0 8px;">
-              <a href="${url}" style="display:inline-block; padding:16px 40px; background:#000000; color:#ffffff; text-decoration:none; border-radius:40px; font-size:15px; font-weight:600; letter-spacing:0.3px;">ADD TO GOOGLE WALLET</a>
+              <!-- Dashboard -->
+              <a href="${DEFAULTS.dashboardUrl}" class="action-button dashboard-button" aria-label="Dashboard" style="display:inline-block; padding:14px 24px; background:#000000; color:#ffffff; text-decoration:none; border-radius:40px; font-size:14px; font-weight:500; margin:0 6px 8px;">
+                <span class="dashboard-text" style="vertical-align:middle; margin-right:9px;">DASHBOARD</span>
+                <img src="${DEFAULTS.dashboardIconUrl}" width="20" height="20" alt="" style="display:inline-block; vertical-align:middle; margin:0; border:0;">
+              </a>
             </td>
           </tr>
 
           <tr>
             <td align="center" style="padding:12px 0 28px;">
-              <p style="margin:0; font-size:15px; color:#666;">
-                Your CRP Tester Card helps us verify your identity as a tester.
-              </p>
               <p style="margin:8px 0 0; font-size:15px; color:#666;">
-                Using an iPhone? You're all set — no Wallet setup is required.
+                Using an iPhone? You're all set - no Wallet setup is required.
               </p>
             </td>
           </tr>`;
@@ -171,9 +247,10 @@ export function buildAcceptanceEmail({ name, email, testerNumber, saveUrl }) {
     "ADD TO GOOGLE WALLET:",
     saveUrl,
     "",
-    "Your CRP Tester Card helps us verify your identity as a tester.",
+    "DASHBOARD:",
+    DEFAULTS.dashboardUrl,
     "",
-    "Using an iPhone? You're all set — no Wallet setup is required.",
+    "Using an iPhone? You're all set - no Wallet setup is required.",
     ...footerText(),
   ].join("\n");
 
@@ -184,6 +261,8 @@ export function buildAcceptanceEmail({ name, email, testerNumber, saveUrl }) {
       preheader: `You're in — CRP Testing Program. Your tester number is #${testerNumber}.`,
       bodyRows,
       email,
+      headStyle: ACCEPTANCE_HEAD_STYLE,
+      showSiteButton: false,
     }),
     text,
   };

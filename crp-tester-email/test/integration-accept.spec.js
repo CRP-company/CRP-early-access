@@ -984,8 +984,9 @@ describe("Admin Dashboard -> Worker /accept — approval", () => {
     const mail = resendCalls[0].body;
     expect(mail.to).toEqual(["alex@example.com"]);
     expect(mail.subject).toBe("You're in — CRP Testing Program");
-    expect(mail.html).toContain("TESTER #1");
+    expect(mail.html).toContain("Your tester number is #1.");
     expect(mail.html).toContain(saveUrl);
+    expect(mail.html).toContain("https://crp-company.github.io/CRP-early-access/tester/index.html");
     expect(resendCalls[0].headers["Idempotency-Key"]).toBe("application-approved/r1");
   });
 
