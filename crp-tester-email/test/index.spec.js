@@ -168,6 +168,68 @@ describe("origin allow-list", () => {
     expect(res.headers.get("Access-Control-Allow-Origin")).toBe(ORIGIN);
   });
 
+  // Regression: /content-delete returned a header-less 404 from the deployed
+  // Worker before that route was deployed, and the browser surfaced it as a
+  // CORS failure ("Could not reach CRP") instead of the real 404 — the opaque
+  // network error hid that the Worker was simply out of date. Preflight now
+  // runs before the unknown-route check, and the 404 itself echoes an allowed
+  // origin, so a stale deploy reads as what it is.
+  it("answers preflight for an unknown path instead of a header-less 404", async () => {
+    const res = await worker.fetch(
+      new Request("https://worker.test/content-delete", {
+        method: "OPTIONS",
+        headers: {
+          Origin: ORIGIN,
+          "Access-Control-Request-Method": "POST",
+          "Access-Control-Request-Headers": "authorization, content-type",
+        },
+      }),
+      env,
+      {},
+    );
+    expect(res.status).toBe(204);
+    expect(res.headers.get("Access-Control-Allow-Origin")).toBe(ORIGIN);
+  });
+
+  it("still refuses preflight for an unknown path from a disallowed origin", async () => {
+    const res = await worker.fetch(
+      new Request("https://worker.test/content-delete", {
+        method: "OPTIONS",
+        headers: { Origin: "https://evil.example", "Access-Control-Request-Method": "POST" },
+      }),
+      env,
+      {},
+    );
+    expect(res.status).toBe(403);
+    expect(res.headers.get("Access-Control-Allow-Origin")).toBeNull();
+  });
+
+  it("keeps an unknown-route 404 readable for an allowed origin, unreadable otherwise", async () => {
+    const good = await worker.fetch(
+      new Request("https://worker.test/no-such-route", {
+        method: "POST",
+        headers: { Origin: ORIGIN, "Content-Type": "application/json" },
+        body: "{}",
+      }),
+      env,
+      {},
+    );
+    expect(good.status).toBe(404);
+    expect(good.headers.get("Access-Control-Allow-Origin")).toBe(ORIGIN);
+
+    const bad = await worker.fetch(
+      new Request("https://worker.test/no-such-route", {
+        method: "POST",
+        headers: { Origin: "https://evil.example", "Content-Type": "application/json" },
+        body: "{}",
+      }),
+      env,
+      {},
+    );
+    expect(bad.status).toBe(404);
+    expect(bad.headers.get("Access-Control-Allow-Origin")).toBeNull();
+  });
+
   it("omits the CORS origin for a disallowed origin so the body stays unreadable", async () => {
     const res = await worker.fetch(
       sendRequest(validBody, { origin: "https://evil.example" }),

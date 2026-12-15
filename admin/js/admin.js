@@ -41,7 +41,7 @@ import {
 import { firebaseConfig } from "./firebase-config.js";
 import { decideViaWorker, postToWorker } from "./worker-client.js";
 import { experienceCategoryDisplay } from "./experience-category.js";
-import { initFinancial } from "./financial.js?v=20261202";
+import { initFinancial } from "./financial.js?v=20261215";
 
 const els = {
   login: document.getElementById("login-view"),
@@ -952,9 +952,18 @@ document.getElementById("reauth-form")?.addEventListener("submit", async (e) => 
     if (errEl) errEl.textContent = "";
     document.getElementById("modal-reauth")?.close();
     toast("Authentication refreshed successfully.", "ok");
+    // financial.js is awaiting this (its loads retry once with the fresh
+    // token); without the event its requests stay parked on the old error.
+    window.dispatchEvent(new Event("crp:reauthenticated"));
   } catch (err) {
     if (errEl) errEl.textContent = err.message || "Invalid password.";
   }
+});
+
+// Cancel must settle any financial.js waiter too, or its pending load hangs.
+document.getElementById("reauth-cancel")?.addEventListener("click", () => {
+  document.getElementById("modal-reauth")?.close();
+  window.dispatchEvent(new Event("crp:reauth-cancelled"));
 });
 
 /**

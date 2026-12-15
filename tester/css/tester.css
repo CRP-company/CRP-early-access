@@ -407,7 +407,7 @@ textarea {
   scroll-snap-stop: always;
   display: flex;
   flex-direction: column;
-  background: var(--surface);
+  background: white;
   overflow: hidden;
 }
 

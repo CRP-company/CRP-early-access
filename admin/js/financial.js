@@ -32,7 +32,10 @@ const txFilter = {
  * Fetch helper calling Worker with current Firebase ID token.
  */
 async function callWorker(path, options = {}) {
-  const token = await authInstance?.currentUser?.getIdToken();
+  // `_retriedAfterReauth` means the token just came from a fresh password
+  // reauthentication: force the refresh so `auth_time` is the new one, not
+  // the cached stale token's.
+  const token = await authInstance?.currentUser?.getIdToken(options._retriedAfterReauth === true);
   if (!token) {
     throw new Error("Your session has expired. Please sign in again.");
   }
@@ -51,9 +54,19 @@ async function callWorker(path, options = {}) {
   const data = await res.json().catch(() => ({}));
 
   if (!res.ok || data.ok === false) {
-    if (res.status === 401 && (data.code === "REAUTH_REQUIRED" || data.error?.includes("step-up"))) {
-      // Trigger step-up auth modal
-      showReauthModal();
+    // A step-up refusal used to only open the modal and throw: the caller's
+    // catch logged it, the three initial loads were already spent, and after
+    // reauthenticating (which merely closed the dialog) nothing ever retried
+    // — the financial section stayed empty until a manual reload, and
+    // `getIdToken()` above re-issues the SAME stale token (`auth_time`
+    // survived), so a plain reload could not help either. Retry the request
+    // exactly once with a force-refreshed token after the password check.
+    if (options._retriedAfterReauth !== true &&
+        res.status === 401 && (data.code === "REAUTH_REQUIRED" || data.error?.includes("step-up"))) {
+      const refreshed = await promptReauthenticate();
+      if (refreshed) {
+        return callWorker(path, { ...options, _retriedAfterReauth: true });
+      }
     }
     const err = new Error(data.error || `Request failed (${res.status})`);
     err.status = res.status;
@@ -1150,6 +1163,23 @@ function showReauthModal() {
   const modal = document.getElementById("modal-reauth");
   if (modal) modal.showModal();
 }
+
+// The step-up dialog, as a promise: resolves true once admin.js has
+// reauthenticated and closed it, false if cancelled. admin.js owns the actual
+// reauthenticateWithCredential call and dispatches "crp:reauthenticated" on
+// success (and "crp:reauth-cancelled" on Cancel) — financial.js only waits.
+let reauthWaiters = [];
+function promptReauthenticate() {
+  showReauthModal();
+  return new Promise((resolve) => reauthWaiters.push(resolve));
+}
+function settleReauthWaiters(refreshed) {
+  const waiters = reauthWaiters;
+  reauthWaiters = [];
+  waiters.forEach((resolve) => resolve(refreshed));
+}
+window.addEventListener("crp:reauthenticated", () => settleReauthWaiters(true));
+window.addEventListener("crp:reauth-cancelled", () => settleReauthWaiters(false));
 
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (ch) => ({

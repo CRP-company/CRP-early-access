@@ -648,7 +648,7 @@
       </div>
       <p id="reauth-error" class="login__error" style="margin-top: 0.4rem;"></p>
       <div style="margin-top: 1rem; display: flex; justify-content: flex-end; gap: 0.5rem;">
-        <button class="btn" type="button" onclick="document.getElementById('modal-reauth').close()">Cancel</button>
+        <button class="btn" type="button" id="reauth-cancel">Cancel</button>
         <button type="submit" class="btn btn--primary">Verify & Continue</button>
       </div>
     </form>
@@ -666,6 +666,6 @@
 
   <!-- Worker endpoint for the acceptance and financial flows. -->
   <script src="js/worker-config.js"></script>
-  <script type="module" src="js/admin.js?v=20261202"></script>
+  <script type="module" src="js/admin.js?v=20261215"></script>
 </body>
 </html>

@@ -696,12 +696,24 @@ export default {
 
     const isFinancialRoute = url.pathname.startsWith("/financial/");
 
-    if (url.pathname !== "/send" && !isAdminRoute && !isTesterRoute && !isFinancialRoute) {
-      return json(404, { ok: false, error: "Not found." });
-    }
-
+    // Preflight BEFORE the unknown-route 404. A browser preflights any
+    // cross-origin request carrying Authorization, whatever the path — and
+    // this check used to run only for known routes, so a path the deployed
+    // Worker did not know yet (e.g. /content-delete before its deploy)
+    // answered the preflight with a header-less 404. The browser reported
+    // that as a CORS/network failure ("Could not reach CRP"), hiding the real
+    // 404. Answering preflight for any path costs nothing (a disallowed
+    // origin still gets a bare 403) and keeps the failure legible.
     if (request.method === "OPTIONS") {
       return handleOptions(request, env);
+    }
+
+    if (url.pathname !== "/send" && !isAdminRoute && !isTesterRoute && !isFinancialRoute) {
+      // Echo an allowed origin here too, so even a genuine 404 is readable by
+      // the page instead of surfacing as an opaque network error.
+      const origin = request.headers.get("Origin");
+      const readableOrigin = isAllowedOrigin(origin, allowedOrigins(env)) ? origin : null;
+      return json(404, { ok: false, error: "Not found." }, readableOrigin);
     }
 
     if (request.method !== "POST" && !isFinancialRoute) {
