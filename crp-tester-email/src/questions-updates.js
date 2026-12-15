@@ -15,7 +15,9 @@ import { currentPeriod } from "./tester-portal.js";
 export const CONTENT_COLLECTION = "contentItems";
 export const RESPONSES_SUBCOLLECTION = "responses";
 export const CONTENT_KINDS = Object.freeze(["question", "update"]);
-export const CONTENT_STATUSES = Object.freeze(["draft", "published", "archived"]);
+// Only draft/published exist. An item leaves the dashboard by being deleted
+// (see deleteContentItem) — there is no archived state and no delete history.
+export const CONTENT_STATUSES = Object.freeze(["draft", "published"]);
 export const CONTENT_TEXT_MAX = 4000;
 export const CONTENT_RESPONSE_MAX = 2000;
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -70,7 +72,7 @@ export function validateContentInput(body) {
   }
   const status = body.status === undefined ? "published" : body.status;
   if (!CONTENT_STATUSES.includes(status)) {
-    throw new ContentError(400, "status must be draft, published, or archived.");
+    throw new ContentError(400, "status must be draft or published.");
   }
   return {
     kind: body.kind,
@@ -86,7 +88,7 @@ export function validateContentPatch(body) {
     throw new ContentError(400, "Body must be a JSON object.");
   }
   if (!CONTENT_STATUSES.includes(body.status)) {
-    throw new ContentError(400, "status must be draft, published, or archived.");
+    throw new ContentError(400, "status must be draft or published.");
   }
   const patch = { status: body.status, updatedAt: new Date() };
   if (body.text !== undefined) patch.text = cleanText(body.text);
@@ -118,7 +120,9 @@ export function publicContentItem(item) {
     text: item.text,
     imageUrl: item.imageUrl || null,
     imagePath: item.imagePath || null,
-    status: item.status,
+    // Items archived before hard-delete existed read back as drafts: still
+    // hidden from testers, but offer Publish/Delete instead of a dead state.
+    status: item.status === "published" ? "published" : "draft",
     createdAt: item.createdAt || null,
     updatedAt: item.updatedAt || null,
     publishedAt: item.publishedAt || null,
@@ -162,6 +166,45 @@ export async function updateContentItem(store, id, patch) {
   }
   await store.updateDocument(CONTENT_COLLECTION, id, next, { updateTime: existing.updateTime });
   return { id, ...existing, ...next };
+}
+
+/**
+ * Delete a question/update for good — no archive, no history, nothing kept.
+ *
+ * Firestore does NOT cascade: deleting `contentItems/{id}` leaves its
+ * `responses` subcollection orphaned, and each answered question also wrote a
+ * mirrored Monthly-Request credit at `users/{uid}/feedback/question_{id}`.
+ * All three are removed here, or a deleted question would keep counting as a
+ * fulfilled request and keep the credit after the question it earned is gone.
+ * The credit docs are NOT history of the deletion — they are the response
+ * itself, so they go with it and the month's count drops accordingly.
+ *
+ * Child deletes are best-effort per document (one failing must not stop the
+ * sweep), but the content document itself is deleted last and a failure there
+ * propagates: while it exists the item is still visible, so the caller must
+ * hear that the delete did not happen.
+ */
+export async function deleteContentItem(store, id) {
+  if (!ID_RE.test(String(id || ""))) throw new ContentError(400, "A valid content id is required.");
+  const existing = await store.getDocument(CONTENT_COLLECTION, id);
+  if (!existing) throw new ContentError(404, "Content not found.");
+
+  if (existing.kind === "question") {
+    const responsesPath = `${CONTENT_COLLECTION}/${id}/${RESPONSES_SUBCOLLECTION}`;
+    const responses = await store.listCollection(responsesPath).catch(() => []);
+    const childDeletes = responses.map(async (response) => {
+      if (response && response.userId) {
+        await store
+          .deleteDocument("users", `${response.userId}/feedback/question_${id}`)
+          .catch(() => null);
+      }
+      await store.deleteDocument(responsesPath, response.id).catch(() => null);
+    });
+    await Promise.allSettled(childDeletes);
+  }
+
+  await store.deleteDocument(CONTENT_COLLECTION, id);
+  return { id, deleted: true };
 }
 
 async function listQuestionResponders(store, questionId) {

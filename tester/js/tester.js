@@ -241,6 +241,20 @@ function safeImageUrl(item) {
   return "";
 }
 
+/**
+ * Questions & Updates as a horizontal carousel: one slide per item, swipe or
+ * scroll sideways to move between them.
+ *
+ * Each slide is image-first. The image fills the whole slide edge-to-edge
+ * (`object-fit: cover`, fixed slide height) so there is never white space
+ * around it, and the item's text sits INSIDE the bottom of the image over a
+ * white fade that grows stronger towards the bottom edge — so the black text
+ * stays readable whatever the image behind it looks like. Items without an
+ * image get the same slide on a plain surface, so the carousel keeps one
+ * rhythm. A question's response form sits BELOW the image, outside the fade:
+ * it stays full-width in every slide, and swiping over its label never fights
+ * with typing.
+ */
 function renderContent(items = []) {
   els.contentCount.textContent = items.length;
   els.contentFeed.innerHTML = "";
@@ -250,26 +264,71 @@ function renderContent(items = []) {
     return;
   }
 
+  const carousel = document.createElement("div");
+  carousel.className = "content-carousel";
+  carousel.tabIndex = 0;
+  carousel.setAttribute("role", "region");
+  carousel.setAttribute("aria-label", "Questions and updates. Scroll sideways to see more.");
+
+  // Prev/next are positioned over the track viewport (see CSS), so they
+  // never scroll away with the slides.
+  const prev = document.createElement("button");
+  prev.type = "button";
+  prev.className = "content-carousel__arrow content-carousel__arrow--prev";
+  prev.textContent = "‹";
+  prev.setAttribute("aria-label", "Previous question or update");
+
+  const next = document.createElement("button");
+  next.type = "button";
+  next.className = "content-carousel__arrow content-carousel__arrow--next";
+  next.textContent = "›";
+  next.setAttribute("aria-label", "Next question or update");
+
+  const dots = document.createElement("div");
+  dots.className = "content-carousel__dots";
+  dots.setAttribute("aria-hidden", "true");
+
+  const stepBy = (direction) => {
+    // clientWidth is exactly one slide: slides are 100% of the track viewport.
+    carousel.scrollBy({ left: direction * carousel.clientWidth, behavior: "smooth" });
+  };
+  prev.addEventListener("click", () => stepBy(-1));
+  next.addEventListener("click", () => stepBy(1));
+
+  // Arrows at the ends disable rather than wrapping round; with one item
+  // there is nowhere to go, so the controls are not rendered at all.
+  const syncControls = () => {
+    const index = Math.round(carousel.scrollLeft / Math.max(1, carousel.clientWidth));
+    prev.disabled = index <= 0;
+    next.disabled = index >= items.length - 1;
+    [...dots.children].forEach((dot, i) => dot.classList.toggle("is-active", i === index));
+  };
+  carousel.addEventListener("scroll", syncControls, { passive: true });
+
   for (const item of items) {
     const article = document.createElement("article");
-    article.className = "content-item";
+    article.className = "content-slide";
     const imageUrl = safeImageUrl(item);
     const label = item.kind === "question" ? "Question" : "Update";
     const answered = item.kind === "question" && item.answered;
     article.innerHTML = `
-      <div class="content-item__meta">
-        <span class="pill ${item.kind === "question" ? "pill--warn" : "pill--ok"}">${label}</span>
-        <span class="muted">${formatDate(item.publishedAt || item.createdAt)}</span>
-        <span class="pill ${answered ? "pill--ok" : ""}">${answered ? "Answered" : item.kind === "question" ? "Not answered" : "Info"}</span>
+      <div class="content-slide__media">
+        ${imageUrl ? `<img class="content-slide__image" src="${escapeHtml(imageUrl)}" alt="" loading="lazy" onerror="this.classList.add('content-slide__image--missing')">` : ""}
+        <div class="content-slide__scrim">
+          <div class="content-item__meta">
+            <span class="pill ${item.kind === "question" ? "pill--warn" : "pill--ok"}">${label}</span>
+            <span class="muted">${formatDate(item.publishedAt || item.createdAt)}</span>
+            <span class="pill ${answered ? "pill--ok" : ""}">${answered ? "Answered" : item.kind === "question" ? "Not answered" : "Info"}</span>
+          </div>
+          <p class="content-item__text">${escapeHtml(item.text)}</p>
+        </div>
       </div>
-      <p class="content-item__text">${escapeHtml(item.text)}</p>
-      ${imageUrl ? `<img class="content-item__image" src="${escapeHtml(imageUrl)}" alt="">` : ""}
     `;
 
     if (item.kind === "question") {
       if (answered) {
         const done = document.createElement("p");
-        done.className = "alert alert--info";
+        done.className = "alert alert--info content-slide__done";
         done.textContent = "Response submitted. Thank you!";
         article.appendChild(done);
       } else {
@@ -308,8 +367,24 @@ function renderContent(items = []) {
       }
     }
 
-    els.contentFeed.appendChild(article);
+    carousel.appendChild(article);
+
+    const dot = document.createElement("span");
+    dot.className = "content-carousel__dot";
+    dots.appendChild(dot);
   }
+
+  const wrap = document.createElement("div");
+  wrap.className = "content-carousel-wrap";
+  wrap.appendChild(carousel);
+  if (items.length > 1) {
+    wrap.appendChild(prev);
+    wrap.appendChild(next);
+    wrap.appendChild(dots);
+  }
+  els.contentFeed.appendChild(wrap);
+
+  syncControls();
 }
 
 function render(payload) {

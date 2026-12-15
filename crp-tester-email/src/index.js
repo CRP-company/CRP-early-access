@@ -40,6 +40,7 @@ import {
 import {
   ContentError,
   createContentItem,
+  deleteContentItem,
   getAdminContentOverview,
   getTesterContentFeed,
   submitQuestionResponse,
@@ -481,6 +482,18 @@ async function handleAdmin(request, env, body, route, origin) {
     }
   }
 
+  // Hard delete: the item, its responses, and the Monthly-Request credits they
+  // earned are removed outright. There is no archived state or delete history.
+  if (route === "/content-delete") {
+    try {
+      const result = await deleteContentItem(store, body?.id);
+      return json(200, { ok: true, ...result }, origin);
+    } catch (error) {
+      if (error instanceof ContentError) return json(error.status, { ok: false, error: error.message }, origin);
+      throw error;
+    }
+  }
+
   if (route === "/accept") {
     // Note the absence of `password`. Approval links the request to an Auth
     // account the applicant already created for themselves on the public form;
@@ -667,6 +680,7 @@ export default {
       url.pathname === "/content-list" ||
       url.pathname === "/content-create" ||
       url.pathname === "/content-update" ||
+      url.pathname === "/content-delete" ||
       // Read every tester's feedback, so the dashboard can show what testers are
       // asking for alongside the roster.
       url.pathname === "/feedback-list";

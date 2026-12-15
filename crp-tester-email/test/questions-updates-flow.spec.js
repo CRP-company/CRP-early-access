@@ -210,7 +210,7 @@ async function createPublished(kind, text) {
 }
 
 describe("Questions & Updates Worker flow", () => {
-  it("requires admin for create/list/update routes", async () => {
+  it("requires admin for create/list/update/delete routes", async () => {
     const asTester = await post("/content-create", await testerToken(), { kind: "question", text: "Nope?" });
     expect(asTester.status).toBe(403);
     const noAdminClaim = await post(
@@ -219,6 +219,58 @@ describe("Questions & Updates Worker flow", () => {
       {},
     );
     expect(noAdminClaim.status).toBe(403);
+    const asTesterDelete = await post("/content-delete", await testerToken(), { id: "c_x" });
+    expect(asTesterDelete.status).toBe(403);
+  });
+
+  it("hard-deletes a question with its responses and their Monthly Request credits, keeping no history", async () => {
+    const question = await createPublished("question", "Delete me entirely?");
+    const respond = await post("/question-response", await testerToken(), {
+      questionId: question.id,
+      text: "My answer, soon to be gone.",
+    });
+    expect(respond.status).toBe(201);
+
+    const responseKey = `contentItems/${question.id}/responses/${TESTER_UID}`;
+    const feedbackKey = `users/${TESTER_UID}/feedback/question_${question.id}`;
+    expect(store.has(`contentItems/${question.id}`)).toBe(true);
+    expect(store.has(responseKey)).toBe(true);
+    expect(store.has(feedbackKey)).toBe(true);
+
+    const before = await post("/tester-me", await testerToken(), {});
+    expect((await before.json()).activity.submitted).toBe(1);
+
+    const del = await post("/content-delete", await adminToken(), { id: question.id });
+    expect(del.status).toBe(200);
+    expect(await del.json()).toMatchObject({ ok: true, id: question.id, deleted: true });
+
+    // Gone outright — the item, its response, and the credit it earned. No
+    // archived copy and no delete-history doc is left behind anywhere.
+    expect(store.has(`contentItems/${question.id}`)).toBe(false);
+    expect(store.has(responseKey)).toBe(false);
+    expect(store.has(feedbackKey)).toBe(false);
+    expect([...store.keys()].some((k) => k.includes(question.id) && !k.startsWith("contentItems/"))).toBe(false);
+    expect([...store.keys()].some((k) => /history|archive|deleted/i.test(k))).toBe(false);
+
+    const after = await post("/tester-me", await testerToken(), {});
+    const me = await after.json();
+    expect(me.activity.submitted).toBe(0);
+    expect(me.content).toHaveLength(0);
+
+    // Deleting again (or a forged id) is a clean 404/400, never a second sweep.
+    const again = await post("/content-delete", await adminToken(), { id: question.id });
+    expect(again.status).toBe(404);
+  });
+
+  it("hard-deletes an update, which never had a response or a credit to remove", async () => {
+    const update = await createPublished("update", "Temporary announcement.");
+    const del = await post("/content-delete", await adminToken(), { id: update.id });
+    expect(del.status).toBe(200);
+    expect(store.has(`contentItems/${update.id}`)).toBe(false);
+
+    const feedRes = await post("/content-feed", await testerToken(), {});
+    const feed = await feedRes.json();
+    expect(feed.items).toHaveLength(0);
   });
 
   it("shows testers only published items and marks answered state", async () => {

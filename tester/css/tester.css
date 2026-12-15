@@ -355,14 +355,107 @@ textarea {
   font-size: 0.9rem;
 }
 
-.content-item {
-  padding: 1rem 0;
-  border-bottom: 1px solid #e6e6e3;
+/* Questions & Updates — horizontal carousel.
+ *
+ * The track is a sideways scroll container with mandatory snap: one slide
+ * fills the viewport, and a swipe/scroll always settles on the next (or
+ * previous) slide. Native scrolling gives touch swipe, trackpad and mouse
+ * wheel for free; the arrows and dots are the discoverable affordance on top.
+ *
+ * Every slide has the SAME height (the track stretches them), the image is
+ * absolutely positioned to fill it (`object-fit: cover` — cropped, never
+ * letterboxed, so no white space around it), and the text block is pinned to
+ * the bottom over `.content-slide__scrim`, a white gradient that fades in
+ * from the bottom. The gradient reaches full white well before the text
+ * starts, which is what guarantees the black text is readable over any image.
+ */
+.content-carousel-wrap {
+  position: relative;
 }
 
-.content-item:last-child {
-  border-bottom: none;
-  padding-bottom: 0;
+.content-carousel {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x mandatory;
+  scroll-behavior: smooth;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  border-radius: 14px;
+  outline: none;
+}
+
+.content-carousel::-webkit-scrollbar {
+  display: none;
+}
+
+.content-carousel:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+/* One slide per viewport width. min-height (not height) so a long text still
+ * has room: every slide in the row stretches to the tallest, keeping the
+ * track height uniform while the image crops to fill. */
+.content-slide {
+  position: relative;
+  flex: 0 0 100%;
+  min-width: 0;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+/* The image area of the slide. A question's response form lives below it,
+ * outside the image, on the slide's plain ground. flex: 1 lets the track's
+ * equal-height stretching flow into the image area, so every slide's image
+ * is the same height even when only some slides carry a form below it. */
+.content-slide__media {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: clamp(300px, 52vw, 400px);
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.content-slide__image {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  display: block;
+  pointer-events: none;
+}
+
+/* A broken/failed image must not leave a hole: it fades out and the plain
+ * surface behind shows through instead. */
+.content-slide__image--missing {
+  opacity: 0;
+}
+
+/* The fade + the text block. Pinned to the bottom of the slide; the gradient
+ * is transparent at the top and fully white from ~55% down, so the meta row
+ * and text always sit on solid white. */
+.content-slide__scrim {
+  position: relative;
+  margin-top: auto;
+  padding: 2.75rem 1.25rem 1.25rem;
+  background: linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.55) 38%,
+    rgba(255, 255, 255, 0.92) 62%,
+    #ffffff 100%
+  );
 }
 
 .content-item__meta {
@@ -378,16 +471,78 @@ textarea {
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  color: var(--text);
 }
 
-.content-item__image {
-  display: block;
-  width: 100%;
-  max-height: 420px;
-  object-fit: contain;
-  border-radius: 14px;
-  margin-top: 0.85rem;
+/* The response form (and the "answered" note) sit below the image area, on
+ * the card's ground, full-width in every slide. */
+.content-response-form {
+  position: relative;
+  padding: 0 1.25rem 1.25rem;
+}
+
+.content-slide__done {
+  margin: 0 1.25rem 1.25rem;
+}
+
+/* Arrows are positioned over the track's edges (siblings of the scrolling
+ * track inside the relative wrap), so they never scroll away with the slides.
+ * Vertically centred on the image area: half the slide's minimum height —
+ * the image portion of the slide, not the response form below it. */
+.content-carousel__arrow {
+  position: absolute;
+  top: calc(clamp(300px, 52vw, 400px) / 2);
+  transform: translateY(-50%);
+  z-index: 2;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--text);
+  font-size: 1.4rem;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: background 0.2s, opacity 0.2s;
+}
+
+.content-carousel__arrow--prev {
+  left: 0.75rem;
+}
+
+.content-carousel__arrow--next {
+  right: 0.75rem;
+}
+
+.content-carousel__arrow:hover:not(:disabled) {
   background: #fff;
+}
+
+.content-carousel__arrow:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.content-carousel__dots {
+  display: flex;
+  justify-content: center;
+  gap: 0.4rem;
+  margin-top: 0.85rem;
+}
+
+.content-carousel__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--border);
+  transition: background 0.2s, transform 0.2s;
+}
+
+.content-carousel__dot.is-active {
+  background: var(--text);
+  transform: scale(1.25);
 }
 
 .content-response-form textarea {
@@ -425,5 +580,12 @@ textarea {
   /* Side by side stops being readable on a phone — stack them instead. */
   .card-row {
     flex-direction: column;
+  }
+  /* On a phone the meta pills wrap onto a second line and the centred arrows
+   * would sit on top of them, so pin the arrows to the top corners of the
+   * image instead — that area is always just picture, never text. */
+  .content-carousel__arrow {
+    top: 0.75rem;
+    transform: none;
   }
 }

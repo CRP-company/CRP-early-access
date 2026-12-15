@@ -45,10 +45,14 @@ describe("Questions & Updates validation", () => {
     ).toThrow(/https/);
   });
 
-  it("requires a valid status when patching, for archive/publish flows", () => {
-    expect(validateContentPatch({ status: "archived" }).status).toBe("archived");
+  it("requires a valid status when patching, for draft/publish flows", () => {
+    expect(validateContentPatch({ status: "draft" }).status).toBe("draft");
+    expect(validateContentPatch({ status: "published" }).status).toBe("published");
+    // There is no archived state any more: leaving the dashboard is a delete.
+    expect(() => validateContentPatch({ status: "archived" })).toThrow(/status/);
     expect(() => validateContentPatch({ status: "deleted" })).toThrow(/status/);
     expect(() => validateContentPatch({})).toThrow(/status/);
+    expect(() => validateContentInput({ kind: "question", text: "Hi", status: "archived" })).toThrow(/status/);
   });
 
   it("validates a tester response and builds exactly one monthly-credit feedback shape", () => {

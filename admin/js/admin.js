@@ -418,9 +418,7 @@ function renderContent() {
     const statusPill =
       item.status === "published"
         ? `<span class="pill pill--approved">Published</span>`
-        : item.status === "draft"
-          ? `<span class="pill pill--pending">Draft</span>`
-          : `<span class="pill pill--rejected">Archived</span>`;
+        : `<span class="pill pill--pending">Draft</span>`;
     const question = item.kind === "question" ? questionById.get(item.id) : null;
     el.innerHTML = `
       <div class="content-item__head">
@@ -433,9 +431,10 @@ function renderContent() {
           <button class="btn" data-content-edit="${escapeHtml(item.id)}">Edit</button>
           ${
             item.status === "published"
-              ? `<button class="btn btn--deactivate" data-content-archive="${escapeHtml(item.id)}">Archive</button>`
+              ? ""
               : `<button class="btn btn--approve" data-content-publish="${escapeHtml(item.id)}">Publish</button>`
           }
+          <button class="btn btn--deactivate" data-content-delete="${escapeHtml(item.id)}">Delete</button>
         </div>
       </div>
       <div class="content-item__text">${escapeHtml(item.text)}</div>
@@ -552,10 +551,41 @@ async function setContentStatus(id, status, button) {
         imagePath: null,
       },
     });
-    toast(status === "published" ? "Published." : "Archived.");
+    toast(status === "published" ? "Published." : "Saved as draft.");
     await loadContent();
   } catch (error) {
     toast(error.message || "Could not update status.", "error");
+  } finally {
+    setBusy(button, false);
+  }
+}
+
+/**
+ * Delete a question/update outright. There is no archive and no undo, so this
+ * asks first; the Worker removes the item, its responses, and the credits they
+ * earned in one go. Editing an item with this id keeps its form open on a doc
+ * that no longer exists, so close it.
+ */
+async function deleteContent(id, button) {
+  const item = allContent.find((entry) => entry.id === id);
+  if (!item || !WORKER_URL) return;
+  const label = item.kind === "question" ? "question" : "update";
+  if (!window.confirm(`Delete this ${label} for good?\n\n“${item.text.slice(0, 120)}”\n\nTesters will no longer see it${item.kind === "question" ? ", its responses are removed, and any Monthly Request credit they earned from it is removed too" : ""}. This cannot be undone.`)) {
+    return;
+  }
+  setBusy(button, true, "Deleting…");
+  try {
+    const token = await auth.currentUser.getIdToken(true);
+    await postToWorker({
+      url: `${WORKER_URL}/content-delete`,
+      token,
+      body: { id },
+    });
+    if (editingContent?.id === id) resetContentForm();
+    toast("Deleted.");
+    await loadContent();
+  } catch (error) {
+    toast(error.message || "Could not delete.", "error");
   } finally {
     setBusy(button, false);
   }
@@ -844,7 +874,7 @@ document.addEventListener("click", (event) => {
   const requestDetails = el.closest("[data-request-details]");
   const contentEdit = el.closest("[data-content-edit]");
   const contentPublish = el.closest("[data-content-publish]");
-  const contentArchive = el.closest("[data-content-archive]");
+  const contentDelete = el.closest("[data-content-delete]");
 
   if (approve) decideRequest(approve.dataset.approve, "approved", approve);
   else if (reject) decideRequest(reject.dataset.reject, "rejected", reject);
@@ -855,7 +885,7 @@ document.addEventListener("click", (event) => {
   else if (walletBtn) issueWallet(walletBtn.dataset.wallet, walletBtn);
   else if (contentEdit) openContentEditor(allContent.find((item) => item.id === contentEdit.dataset.contentEdit));
   else if (contentPublish) setContentStatus(contentPublish.dataset.contentPublish, "published", contentPublish);
-  else if (contentArchive) setContentStatus(contentArchive.dataset.contentArchive, "archived", contentArchive);
+  else if (contentDelete) deleteContent(contentDelete.dataset.contentDelete, contentDelete);
 });
 
 /* ------------------------------------------------------------------ *
