@@ -28,6 +28,7 @@ import {
   connectFirestoreEmulator,
   collection,
   doc,
+  getDoc,
   writeBatch,
   serverTimestamp,
 } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-firestore.js";
@@ -35,6 +36,7 @@ import {
   getAuth,
   connectAuthEmulator,
   createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
   signOut,
 } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-auth.js";
 
@@ -65,6 +67,9 @@ const websiteInput = form.elements.website;
  *
  * A distinct class so the catch below can tell "they already have an account"
  * apart from every other failure, without inspecting an error message string.
+ * It is not necessarily fatal: the submit handler still has to tell an active
+ * tester (who belongs in the dashboard) from someone whose tester record was
+ * removed (who may apply again under the account they already own).
  */
 class ExistingAccountError extends Error {}
 
@@ -199,6 +204,27 @@ async function createApplicantAccount(email, password) {
   }
 }
 
+/**
+ * Prove that an existing-account applicant owns that account.
+ *
+ * `auth/email-already-in-use` only says somebody has the address; it does not
+ * say the person at this form is that somebody. A removed tester who wants to
+ * re-apply still owns the account, so their password signs them in. Sign out
+ * again immediately, for the same reason createApplicantAccount() does.
+ *
+ * @throws whatever Firebase throws (wrong password, user disabled, ...). The
+ *   caller turns any failure here into the existing-account message rather
+ *   than leaking which part failed.
+ */
+async function signInAsExistingApplicant(email, password) {
+  await signInWithEmailAndPassword(auth, email, password);
+  try {
+    await signOut(auth);
+  } catch {
+    // Non-fatal, as above: the request write that follows is anonymous.
+  }
+}
+
 /** Join button is gated on consent and the required experience choice. */
 function syncSubmitState() {
   // The password is part of the button's validity, not just the submit handler.
@@ -261,6 +287,33 @@ async function hashEmail(email) {
     .join("");
 }
 
+/**
+ * Is this address currently on the tester roster?
+ *
+ * `testerIndex/{sha256(email)}` exists exactly while someone is on the roster:
+ * the Worker writes it on approval and deletes it on removal. That is the
+ * discriminator the existing-account branch needs — a missing pointer means
+ * "has an account, may re-apply", a present one means "active tester, use the
+ * dashboard".
+ *
+ * The rules allow anonymous callers a direct get on the hashed key (but no
+ * list, and no writes), and this code uses only the exists()/not-exists
+ * answer. If rules have not been deployed yet, the read is denied too — fail closed
+ * and treat the applicant as still on the roster, so the worst case is the
+ * old "sign in instead" message rather than a duplicate application.
+ *
+ * @param {string} emailKey  sha256 hex of the applicant's address
+ * @returns {Promise<boolean>}
+ */
+async function hasActiveTesterPointer(emailKey) {
+  try {
+    const snap = await getDoc(doc(db, "testerIndex", emailKey));
+    return snap.exists();
+  } catch {
+    return true;
+  }
+}
+
 class DuplicateApplicationError extends Error {}
 
 form.addEventListener("submit", async (event) => {
@@ -319,20 +372,44 @@ form.addEventListener("submit", async (event) => {
     // "Has a CRP account" and "is a CRP Tester" are different questions, and
     // conflating them made removal permanent: the account outlives the
     // tester record, so the old check refused every re-application forever.
+    const emailKey = await hashEmail(email);
+
     try {
       await createApplicantAccount(email, password);
     } catch (error) {
       if (!(error instanceof ExistingAccountError)) throw error;
 
-      // An account with this email exists already.
-      // Point them at the tester dashboard to sign in rather than allowing an
-      // unauthenticated visitor to overwrite or queue a conflicting application.
-      showExistingAccountMessage();
-      syncSubmitState();
-      return;
-    }
+      // An account with this email exists already. That alone must not be
+      // fatal, or removal would be permanent: the Auth account outlives the
+      // tester record by design.
+      //
+      // Two questions decide what happens next, in this order:
+      //   1. Are they CURRENTLY a tester? testerIndex exists only while on
+      //      the roster, so a present pointer means "use the dashboard".
+      //   2. If not, do they OWN the existing account? Re-applying attaches a
+      //      request to that uid at approval time, so the form must prove
+      //      ownership with the password they just typed. A wrong password
+      //      (someone else's address, or simple forgetfulness) gets the same
+      //      sign-in message as an active tester — no new information leaks,
+      //      and no request is written for an account they cannot prove.
+      if (await hasActiveTesterPointer(emailKey)) {
+        showExistingAccountMessage();
+        syncSubmitState();
+        return;
+      }
 
-    const emailKey = await hashEmail(email);
+      try {
+        await signInAsExistingApplicant(email, password);
+      } catch {
+        showExistingAccountMessage();
+        syncSubmitState();
+        return;
+      }
+      // Verified owner of a non-tester account (removed tester, or a CRP
+      // account holder who never joined). Fall through and write the request
+      // under the existing account — no second account is created, and
+      // approval links to the uid that already exists.
+    }
     const requestRef = doc(collection(db, "requests"));
     const markerRef = doc(db, "requestEmails", emailKey);
 
@@ -388,10 +465,11 @@ form.addEventListener("submit", async (event) => {
     window.location.assign("sent.html");
   } catch (error) {
     if (error instanceof ExistingAccountError) {
-      // Covers both a genuinely existing account and a race between two
-      // submissions. Either way: no second account is created, and no request is
-      // written, because an application without an account behind it is the
-      // stuck state this change exists to prevent.
+      // Defensive: the inner catch above already handles every expected
+      // existing-account case (active tester, or re-application proven with
+      // the account password). Anything reaching here is unexpected, so stop
+      // without writing a request rather than queue an application whose
+      // ownership was never established.
       //
       // Only ever tells the applicant about the address THEY typed.
       showExistingAccountMessage();

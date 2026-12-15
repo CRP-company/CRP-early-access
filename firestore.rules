@@ -162,11 +162,29 @@ service cloud.firestore {
     // ----------------------------------------------------------- tester index
     // A deterministic email -> testerId pointer.
     //
-    // Security: Restricted to admin get/list. Unauthenticated enumeration is blocked
-    // to prevent discovery of tester membership and harvesting of internal user UIDs.
-    // The Worker accesses this via Admin SDK which bypasses security rules.
+    // Security: restricted to admin get/list, plus one narrow anonymous
+    // exception. The public signup must tell "this existing account is an
+    // active tester" (send them to the dashboard) apart from "this account's
+    // tester record was removed, so re-applying is allowed" — and the
+    // discriminator is whether this pointer exists, since the Worker writes
+    // it on approval and deletes it on removal. Firestore rules cannot grant
+    // an exists-only read: a get either returns the document or it doesn't.
+    // So the anonymous allowance is deliberately shaped to be worthless
+    // beyond that yes/no:
+    //
+    //   - the document id is sha256(email), so probing one address reveals
+    //     nothing about any other, and cannot be reversed to an email;
+    //   - `list` stays denied, so the collection cannot be enumerated; only
+    //     a direct single-document get is allowed, never a collection query.
+    //
+    // What an anonymous caller CAN learn is exactly what the browser code
+    // uses: whether the address they themselves typed is currently on the
+    // roster. The pointer body carries only a userId (no email, no name),
+    // and the Worker accesses this collection via Admin SDK, which bypasses
+    // rules entirely.
     match /testerIndex/{emailKey} {
-      allow get, list: if isAdmin();
+      allow get: if true;
+      allow list: if isAdmin();
       allow write: if false;
     }
 

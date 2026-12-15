@@ -455,6 +455,26 @@ test("anonymous can create the email marker alongside a request but not enumerat
   await assertSucceeds(getDoc(doc(asAdmin(), "requestEmails", "hash-abc")));
 });
 
+test("anonymous signup flow can probe testerIndex existence but cannot enumerate or write it", async () => {
+  const db = anon();
+  const emailKey = require("node:crypto").createHash("sha256").update("active-tester@example.com").digest("hex");
+  await adminDb.doc(`testerIndex/${emailKey}`).set({
+    userId: "u_active",
+    updatedAt: new Date(),
+  });
+
+  // The public signup uses this single getDoc to distinguish an active tester
+  // from a removed tester whose Auth account still exists.
+  await assertSucceeds(getDoc(doc(db, "testerIndex", emailKey)));
+  await assertSucceeds(getDoc(doc(db, "testerIndex", "missing-hash")));
+
+  // Enumeration and mutation remain closed.
+  await assertFails(getDocs(collection(db, "testerIndex")));
+  await assertFails(setDoc(doc(db, "testerIndex", emailKey), { userId: "forged" }));
+
+  await adminDb.doc(`testerIndex/${emailKey}`).delete();
+});
+
 test("anonymous visitor CANNOT squat on an email marker without a valid request", async () => {
   await assertFails(
     setDoc(doc(anon(), "requestEmails", "squat-hash"), {
@@ -569,8 +589,8 @@ test("admin CAN read all feedback", async () => {
 
 /* ------------------------------------------------------------- tester index */
 
-test("anonymous CANNOT read a tester index pointer or enumerate it", async () => {
-  await assertFails(getDoc(doc(anon(), "testerIndex", "hash-abc")));
+test("anonymous CAN directly get a hash-keyed tester index pointer but CANNOT enumerate it", async () => {
+  await assertSucceeds(getDoc(doc(anon(), "testerIndex", "hash-abc")));
   await assertFails(getDocs(collection(anon(), "testerIndex")));
   await assertSucceeds(getDoc(doc(asAdmin(), "testerIndex", "hash-abc")));
 });
